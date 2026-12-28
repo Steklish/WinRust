@@ -154,9 +154,21 @@ unsafe fn report_contacts(pad: &Pad, report: *const u8, len: u32) -> Vec<Vec<(f3
     out
 }
 
-/// What Windows' touchpad setting leaves to the bar; read when a gesture may start (a few microseconds).
+/// What Windows' touchpad setting and WinRust gesture options leave to the bar.
 fn allow() -> Allow {
-    Allow::from_slide_setting(i18n::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad", "ThreeFingerSlideEnabled"))
+    let base = Allow::from_slide_setting(i18n::reg::get_dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad", "ThreeFingerSlideEnabled"));
+    let th = match opt(Opt::GestureSens) {
+        1 => 0.08,
+        2 => 0.18,
+        _ => gesture::DOWN,
+    };
+    base.with_extra(
+        opt(Opt::ThreeFingerUp) != 0,
+        opt(Opt::FourFingerUp) != 1,   // default 0 = Task View ON
+        opt(Opt::FourFingerDown) != 1, // default 0 = Minimize all / Show desktop ON
+        opt(Opt::FourFingerSide) != 0,
+        th,
+    )
 }
 
 /// A shell surface in front (Task View, Windows' Start or search: CoreWindows of their own; apps sit in an ApplicationFrameWindow).
@@ -188,12 +200,61 @@ pub(crate) unsafe fn foreground(w: HWND) {
     }
 }
 
+unsafe fn run_gesture_action(mode: u32, default_taskview: bool) {
+    // mode mapping shared carefully by caller
+    match (default_taskview, mode) {
+        (true, 0) | (false, 2) => toggle_task_view(),
+        (true, 2) => {
+            if !SWITCHING.load(Relaxed) {
+                SWIPING.set(true);
+                SWITCHING.store(true, Relaxed);
+                PostMessageW(BAR.load(Relaxed) as HWND, ALT_TAB, 0, 0);
+                dismiss_explorer_switcher();
+            }
+        }
+        (true, 3) => open_search(),
+        (true, 4) | (false, 0) => {
+            if !shell_surface_in_front() {
+                std::thread::spawn(i18n::desktop::toggle);
+            }
+        }
+        (false, 3) => {
+            let fg = GetForegroundWindow();
+            if !fg.is_null() {
+                ShowWindow(fg, SW_MINIMIZE);
+            }
+        }
+        _ => {}
+    }
+}
+
 unsafe fn act(a: Option<Act>) {
     let bar = BAR.load(Relaxed) as HWND;
     match a {
         Some(Act::ShowDesktop) if !shell_surface_in_front() => {
             std::thread::spawn(i18n::desktop::toggle);
         }
+        Some(Act::ThreeUp) => match opt(Opt::ThreeFingerUp) {
+            1 => toggle_task_view(),
+            2 if !shell_surface_in_front() => { std::thread::spawn(i18n::desktop::toggle); }
+            _ => {}
+        },
+        Some(Act::FourUp) => run_gesture_action(opt(Opt::FourFingerUp), true),
+        Some(Act::FourDown) => run_gesture_action(opt(Opt::FourFingerDown), false),
+        Some(Act::FourSide { back }) => match opt(Opt::FourFingerSide) {
+            1 if !SWITCHING.load(Relaxed) => {
+                SWIPING.set(true);
+                SWITCHING.store(true, Relaxed);
+                PostMessageW(bar, ALT_TAB, back as usize, 0);
+                dismiss_explorer_switcher();
+            }
+            2 => {
+                // Always switch directly via ImmersiveShell so both the Dynamic Island chevron glide
+                // and the cyber-bg wallpaper Swap FX fire immediately (with no Windows screen slide).
+                step_desktops(if back { -1 } else { 1 });
+            }
+            _ => {}
+        },
         // the same messages the keyboard hook posts for Alt+Tab, its arrows and the Alt release
         Some(Act::Switch { back }) if !SWITCHING.load(Relaxed) => {
             SWIPING.set(true);

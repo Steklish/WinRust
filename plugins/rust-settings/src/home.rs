@@ -51,9 +51,19 @@ pub(super) fn approach(v: f32, target: f32, dt: f32, speed: f32) -> f32 {
 }
 
 fn animations() -> bool {
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(Instant, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((at, on)) = CACHE.get()
+        && at.elapsed().as_secs() < 2
+    {
+        return on;
+    }
     let mut on: i32 = 1;
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0) };
-    on != 0
+    let v = on != 0;
+    CACHE.set(Some((Instant::now(), v)));
+    v
 }
 
 impl Fx {
@@ -199,11 +209,11 @@ pub(super) fn back_rect(cw: i32, dpi: i32) -> RECT {
     RECT { left: l, top: p(24), right: l + p(40), bottom: p(64) }
 }
 
-fn argb(color: u32, a: f32) -> u32 {
+pub(super) fn argb(color: u32, a: f32) -> u32 {
     ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (color & 255) << 16 | (color & 0xFF00) | (color >> 16 & 255)
 }
 
-unsafe fn rounded(x: f32, y: f32, w: f32, h: f32, d: f32) -> *mut GpPath {
+pub(super) unsafe fn rounded(x: f32, y: f32, w: f32, h: f32, d: f32) -> *mut GpPath {
     unsafe {
         let mut path = null_mut();
         GdipCreatePath(FillModeAlternate, &mut path);
@@ -217,12 +227,23 @@ unsafe fn rounded(x: f32, y: f32, w: f32, h: f32, d: f32) -> *mut GpPath {
     }
 }
 
-unsafe fn fill(g: *mut GpGraphics, path: *mut GpPath, color: u32) {
+pub(super) unsafe fn fill(g: *mut GpGraphics, path: *mut GpPath, color: u32) {
     unsafe {
         let mut br = null_mut();
         GdipCreateSolidFill(color, &mut br);
         GdipFillPath(g, br as *mut GpBrush, path);
         GdipDeleteBrush(br as *mut GpBrush);
+    }
+}
+
+pub(super) unsafe fn round_fill(g: *mut GpGraphics, r: RECT, color: u32, a: f32, d: i32) {
+    if a <= 0.004 || r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    unsafe {
+        let p = rounded(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, d as f32);
+        fill(g, p, argb(color, a));
+        GdipDeletePath(p);
     }
 }
 
@@ -320,7 +341,7 @@ unsafe fn cube(g: *mut GpGraphics, i: usize, x: f32, y: f32, s: f32, alpha: f32,
     }
 }
 
-unsafe fn canvas(dc: HDC) -> Option<*mut GpGraphics> {
+pub(super) unsafe fn canvas(dc: HDC) -> Option<*mut GpGraphics> {
     unsafe {
         let mut g = null_mut();
         if GdipCreateFromHDC(dc, &mut g) != Ok {
@@ -332,10 +353,73 @@ unsafe fn canvas(dc: HDC) -> Option<*mut GpGraphics> {
     }
 }
 
-/// The icon of page `i`, `s` px wide around (cx, cy): a small cube; square styles get the bare glyph in `mono`.
-pub(super) unsafe fn icon(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, alpha: f32, press: f32, mono: Option<u32>) {
+type CubeKey = (usize, i32, u32);
+thread_local! {
+    /// Cached premultiplied GDI+ bitmaps for tile cube icons (`press == 0`).
+    /// Eliminates re-tessellating 21 multi-slab gradient + bezier icons on every animation frame.
+    static CUBE_CACHE: RefCell<HashMap<CubeKey, usize>> = RefCell::new(HashMap::new());
+}
+
+unsafe fn cached_cube(i: usize, px: i32, mono: Option<u32>) -> Option<*mut GpImage> {
+    let tile = ICONS.get(i).map_or(0x808080, |t| t.1);
+    let key: CubeKey = (i, px, mono.map_or(tile | 0x8000_0000, |c| c & 0x00FF_FFFF));
+    if let Some(ptr) = CUBE_CACHE.with_borrow(|m| m.get(&key).copied()) {
+        return (ptr != 0).then_some(ptr as *mut GpImage);
+    }
+    let pad = 6;
+    let dim = (px + pad * 2).max(16);
     unsafe {
-        let Some(g) = canvas(dc) else { return };
+        let mut bmp: *mut GpBitmap = null_mut();
+        // PixelFormat32bppPARGB = 0x000E_200B (925707)
+        if GdipCreateBitmapFromScan0(dim, dim, 0, 925_707, null_mut(), &mut bmp) != Ok || bmp.is_null() {
+            return None;
+        }
+        let mut ig: *mut GpGraphics = null_mut();
+        if GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut ig) != Ok || ig.is_null() {
+            GdipDisposeImage(bmp as *mut GpImage);
+            return None;
+        }
+        GdipSetSmoothingMode(ig, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(ig, PixelOffsetModeHalf);
+        if let Some(ink) = mono {
+            let k = px as f32 * 0.62 / 24.0;
+            let c = argb(ink, 1.0);
+            let cx = dim as f32 * 0.5;
+            glyph(ig, i, cx - 12.0 * k, cx - 12.0 * k, k, c, c);
+        } else {
+            cube(ig, i, pad as f32, pad as f32, px as f32, 1.0, 0.0);
+        }
+        GdipDeleteGraphics(ig);
+        CUBE_CACHE.with_borrow_mut(|m| {
+            if m.len() > 256 {
+                for (_, old) in m.drain() {
+                    if old != 0 {
+                        GdipDisposeImage(old as *mut GpImage);
+                    }
+                }
+            }
+            m.insert(key, bmp as usize);
+        });
+        Some(bmp as *mut GpImage)
+    }
+}
+
+/// Draws icon `i` onto an existing GDI+ graphics handle, using cached bitmaps when resting (`press == 0`).
+pub(super) unsafe fn icon_on(g: *mut GpGraphics, i: usize, cx: f32, cy: f32, s: f32, alpha: f32, press: f32, mono: Option<u32>) {
+    if alpha <= 0.01 || s <= 1.0 {
+        return;
+    }
+    unsafe {
+        if press <= 0.001 && (alpha - 1.0).abs() < 0.01 {
+            // Bucket pixel sizes to multiples of 4 so smooth hover scaling hits the cache with near-zero churn.
+            let px = ((s / 4.0).round() as i32 * 4).clamp(16, 160);
+            if let Some(img) = cached_cube(i, px, mono) {
+                let pad = 6.0 * (s / px as f32);
+                let draw_s = s + pad * 2.0;
+                GdipDrawImageRect(g, img, cx - draw_s * 0.5, cy - draw_s * 0.5, draw_s, draw_s);
+                return;
+            }
+        }
         if let Some(ink) = mono {
             let k = s * 0.62 / 24.0;
             let c = argb(ink, alpha);
@@ -343,6 +427,14 @@ pub(super) unsafe fn icon(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, alpha: f3
         } else {
             cube(g, i, cx - s / 2.0, cy - s / 2.0, s, alpha, press);
         }
+    }
+}
+
+/// The icon of page `i`, `s` px wide around (cx, cy): a small cube; square styles get the bare glyph in `mono`.
+pub(super) unsafe fn icon(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, alpha: f32, press: f32, mono: Option<u32>) {
+    unsafe {
+        let Some(g) = canvas(dc) else { return };
+        icon_on(g, i, cx, cy, s, alpha, press, mono);
         GdipDeleteGraphics(g);
     }
 }

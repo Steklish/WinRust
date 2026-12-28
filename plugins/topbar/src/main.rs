@@ -31,6 +31,8 @@ mod slider; // the sliders' arithmetic, kept pure so it can be tested without Wi
 mod file_manager;
 mod mac; // the macOS style's dock
 mod liquid; // its Liquid Glass, drawn by rust-glass
+mod acrylic; // flicker-free software Acrylic & Blur VFX for taskbar and Dynamic Island
+mod screentone; // rotated 45° Ben-Day halftone screentone VFX for taskbar and Dynamic Island
 mod fade; // the glass going over from one look to the next, pure
 mod quick;
 mod tray;
@@ -57,6 +59,10 @@ mod rem; // reminders of the calendar
 mod shelf; // the notch a dock that got out of the way leaves at the bottom edge
 mod argus; // Argus's taskbar readings, hosted on the bar when its own taskbar is hidden
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
+mod island_morph; // organic metaball detach animation: island -> Quick Settings
+mod graph_search; // optional organic node-graph Search overlay
+mod graph_quick; // optional organic Graph-style Quick Settings overlay
+mod graph_edge; // shared wavy liquid-ink & halftone edge renderer for Taskbar and Island
 mod thumbs;
 mod fit;
 mod preview_material;
@@ -88,6 +94,7 @@ mod winkeys; // Win+arrow keys without Explorer: the snap table and its geometry
 mod jump; // the apps' own jump lists in the right-click menu
 mod gesture; // three-finger touchpad swipes: the rule, pure (host-tested)
 mod touchpad; // the touchpad's contacts through Raw Input, for those swipes
+mod vdesk; // virtual desktop listing, switching, creation, and cross-process window moving
 use geometry::*;
 pub(crate) use options::*;
 use popups::*;
@@ -126,7 +133,7 @@ use windows_sys::Win32::{
         GdiPlus::{
             FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
             GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
-            GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
+            GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipDrawPath, GdipDrawRectangle, GdipFillEllipse, GdipFillPolygon, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, PointF, UnitPixel,
         },
     },
     NetworkManagement::WiFi::*,
@@ -233,6 +240,10 @@ const TILE_WINDOWS: u32 = WM_APP + 19; // posted by the keyboard hook: Ctrl+Alt+
 const VOLKEY: u32 = WM_APP + 14; // posted by the keyboard hook: a volume key (wp 0 up, 1 down, 2 mute)
 const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no explorer (our clipboard history, #171)
 const WIN_ARROW: u32 = WM_APP + 26; // posted by the keyboard hook: Win+arrow with no explorer (wp 0 left, 1 right, 2 up, 3 down; lp 1 = Shift)
+const WIN_A: u32 = WM_APP + 55; // posted by the keyboard hook: Win+A opens WinRust Quick Settings
+const WIN_N: u32 = WM_APP + 56; // posted by the keyboard hook: Win+N opens WinRust Calendar / Notifications
+const WIN_TAB: u32 = WM_APP + 57; // posted by the keyboard hook: Win+Tab opens WinRust Multitasking View
+const OPEN_BAR_SETTINGS: u32 = WM_APP + 58; // posted by `topbar --bar-settings` (e.g. from rust-settings)
 const WIN_MIN: u32 = WM_APP + 25; // posted by the keyboard hook with no explorer: wp 0 Win+M, 1 Win+Shift+M, 2 Win+Home
 const WIN_EMOJI: u32 = WM_APP + 23; // not 22: that is START_CHANGED // posted by the keyboard hook: Win+. / Win+; with no explorer (#581)
 const EXPLORER_GONE: u32 = WM_APP + 24; // posted by watch_explorer: the process of explorer's taskbar ended
@@ -285,8 +296,61 @@ struct Cds {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, CpuWidget, MemWidget, NoStore, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass, AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid, NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload, ShotKey, GroupClick, NoDragSnap, TrayIconPx, GpuWidget, RecycleBin, NoLang, NoStartPins, NoIconContrast, Spacing, PowerOrder, MidNew, CompactStats, IslandStats, IslandSpeed, IslandDelay, IslandFullscreen, FloatDock, StartRecent, DragCancel }
-pub(crate) const OPTS: [(Opt, &str); 60] = [
+pub(crate) enum Opt {
+    NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts,
+    CpuWidget, MemWidget, NoStore, NoAltHover, MenuClick, OwnMonitor, PrtScRegion, NoKill, NeverCombine, PreviewGlass,
+    AppIconPx, Island, IslandNotch, IslandSlim, NetWidget, NoSnip, FitContent, IslandKeepOpen, IndicatorStyle, StartGrid,
+    NoDiscordCount, IslandRest, IslandQuiet, StartAll, ShotAlways, ShotNoClip, ShotNoFile, ShotFormat, ShotQuality, ShotUpload,
+    ShotKey, GroupClick, NoDragSnap, TrayIconPx, GpuWidget, RecycleBin, NoLang, NoStartPins, NoIconContrast, Spacing,
+    PowerOrder, MidNew, CompactStats, IslandStats, IslandSpeed, IslandDelay, IslandFullscreen, FloatDock, StartRecent, DragCancel,
+    // --- Extended Bar Appearance & Acrylic VFX ---
+    FlatBg, NoTopLine, NoSeparator, NoPowerPill, BarBorder, BarCorners, DockGapPx, BarAcrylic, BarAcrylicTint, BarGradPct,
+    BarBtnRadius, HoverAlpha, ActiveGlow, ClockFormat, BarHeightPx, BarWidthPct, BarAnimSpeed, NoBackdrop,
+    // --- Extended Dynamic Island ---
+    IslandBorder, IslandOpacity, IslandAcrylic, IslandRadius, IslandTopGap, IslandScale, IslandExpandedW, IslandIdleH,
+    IslandPinSec, IslandFlat, IslandNoHover, IslandNoDate, IslandNoBat, IslandNoTrackHud, IslandHudMs, IslandXPos,
+    // --- Touchpad Gestures ---
+    FourFingerUp, FourFingerDown, FourFingerSide, GestureSens, ThreeFingerUp,
+    // --- Shell Flyout Hotkeys & OSD ---
+    NoWinA, NoWinN, KeepWinVolOsd,
+    // --- Icon Colors, File Manager, Task View, Organic Island & Start Customization ---
+    MuteColor, BatteryColor, UseWinTaskView, FileManagerApp,
+    IslandOrganic, IslandEarPx, IslandClockStyle, IslandShowSecs, IslandFontIdx,
+    StartWidthPx, StartRowHPx, PanelRadius, PanelBorder, PanelNoBackdrop,
+    StartNoBadges, StartNoHeaders, StartNoFoot, StartNoKbd, PanelAcrylic, StartSearchStyle,
+    // --- Multitasking View (WinRust Alt+Tab / Task View) ---
+    SwBackdrop, SwOpacity, SwDim,
+    // --- Taskbar Clock & Compact Top Search ---
+    Clock24h, ClockWeekday, ClockDateStyle, ClockColor, ClockLayout, ClockWeight,
+    ClockTimeSize, ClockDateSize, ClockAlign, ClockGap, ClockPad, ClockSep, ClockFontIdx,
+    StartCompactSearch, StartFromTop,
+    // --- Clipboard override ---
+    NoWinV,
+    // --- Halftone Screentone VFX (Taskbar & Island) ---
+    ScreentoneMode, ScreentoneTarget, ScreentoneScale, ScreentoneOpacity, ScreentoneTint,
+    // --- Synced desktop-swap animation style (0 Chevrons, 1 Organic Wave, 2 Screentone Wave, 3 Glitch Slice) ---
+    IslandSwapStyle,
+    // --- Graph Search overlay ---
+    GraphSearch, GraphNoScreentone, GraphDirMode, GraphNodeSize, GraphEdgeLen, GraphEdgeStyle,
+    GraphWarp, GraphOpacity, GraphSpeed, GraphNoGlow, GraphMaxResults, GraphDim,
+    // --- Detailed per-element Graph Search controls ---
+    GraphSeedSize, GraphSeedIcon, GraphSeedIconSize, GraphSeedNoRings, GraphSeedNoHint,
+    GraphBlobColor, GraphUppercase, GraphNodeSpread, GraphFontIdx, GraphLetterSize, GraphTipHighlight,
+    GraphEdgeWidth, GraphEdgeGlowSize, GraphNoSpark,
+    GraphStBand, GraphStScale, GraphStTint,
+    GraphCardPos, GraphCardWidth, GraphCardOpacity, GraphCardBorder, GraphCardNoRings, GraphCardNoScreentone,
+    GraphNoBounce,
+    // --- Graph Search line style & color controls ---
+    GraphLinePattern, GraphLineColor, GraphLineCustomCol, GraphLineCoreMode, GraphLineOpacity,
+    GraphLineDashLen, GraphNoCardLine,
+    // --- Dynamic Island push-out refraction lens & desk-switch animation toggle ---
+    IslandNoPushLens, IslandPushStrength, IslandNoDeskAnim,
+    // --- Graph-style Quick Settings (Win+A / Control Center) ---
+    GraphQuick,
+    // --- Graph-style organic liquid-ink Taskbar & Dynamic Island ---
+    GraphBar, GraphIsland,
+}
+pub(crate) const OPTS: [(Opt, &str); 196] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -347,6 +411,147 @@ pub(crate) const OPTS: [(Opt, &str); 60] = [
     (Opt::FloatDock, "topbar-float-dock.txt"), // 1: the bar floats over full-screen windows; the option needs no auto-hide
     (Opt::StartRecent, "topbar-start-recent.txt"),
     (Opt::DragCancel, "topbar-drag-cancel.txt"), // a drag over the bar is cancelled by: 0 the right button (the default), 1 the middle button, 2 never
+    // --- Extended Bar Appearance & Acrylic VFX ---
+    (Opt::FlatBg, "topbar-flat-bg.txt"), // 1: solid flat background (no top gradient or light catch)
+    (Opt::NoTopLine, "topbar-no-top-line.txt"), // 1: hide 1px edge hairline
+    (Opt::NoSeparator, "topbar-no-separator.txt"), // 1: hide divider between apps and tray
+    (Opt::NoPowerPill, "topbar-no-power-pill.txt"), // 1: no pill backdrop behind keyboard / power buttons
+    (Opt::BarBorder, "topbar-bar-border.txt"), // 0 default DWM, 1 none, 2 accent, 3 line, 4 subtle
+    (Opt::BarCorners, "topbar-bar-corners.txt"), // 0 auto, 1 square, 2 round, 3 round small
+    (Opt::DockGapPx, "topbar-dock-gap.txt"), // 0 auto (8), 1=0px, 2=4px, 3=8px, 4=12px, 5=16px, 6=24px
+    (Opt::BarAcrylic, "topbar-bar-acrylic.txt"), // 0 off, 1 Acrylic (SWCA), 2 Blur behind (SWCA), 3 DWM Acrylic (Win11)
+    (Opt::BarAcrylicTint, "topbar-bar-acrylic-tint.txt"), // 0 default (55%), else 1..=100 tint opacity %
+    (Opt::BarGradPct, "topbar-bar-grad-pct.txt"), // 0 default (4.5%), 1=0%, 2=2%, 3=8%, 4=12%
+    (Opt::BarBtnRadius, "topbar-btn-radius.txt"), // 0 auto (8), 1=0, 2=4, 3=8, 4=12, 5=16
+    (Opt::HoverAlpha, "topbar-hover-alpha.txt"), // 0 default (100%), 1=35%, 2=65%, 3=100%, 4=0% (off)
+    (Opt::ActiveGlow, "topbar-active-glow.txt"), // 0 default (12%), 1=0% (flat), 2=6%, 3=25%
+    (Opt::ClockFormat, "topbar-clock-format.txt"), // 0 time+date, 1 time only, 2 time+sec+date
+    (Opt::BarHeightPx, "topbar-bar-height-px.txt"), // 0 auto, else logical px (e.g. 28..80)
+    (Opt::BarWidthPct, "topbar-bar-width-pct.txt"), // 0 auto, else % of monitor width (40..100)
+    (Opt::BarAnimSpeed, "topbar-anim-speed.txt"), // 0 normal, 1 fast, 2 instant
+    (Opt::NoBackdrop, "topbar-no-backdrop.txt"), // 1: disable style backdrop pattern
+    // --- Extended Dynamic Island ---
+    (Opt::IslandBorder, "topbar-island-border.txt"), // 0 default (line), 1 none, 2 accent, 3 subtle
+    (Opt::IslandOpacity, "topbar-island-opacity.txt"), // 0 follow bar (min 40%), else 1..=100 %
+    (Opt::IslandAcrylic, "topbar-island-acrylic.txt"), // 0 off, 1 Acrylic (SWCA), 2 Blur behind (SWCA)
+    (Opt::IslandRadius, "topbar-island-radius.txt"), // 0 auto (pill/52), 1=0px, 2=8px, 3=16px, 4=24px, 5=full pill
+    (Opt::IslandTopGap, "topbar-island-top-gap.txt"), // 0 auto (5px), 1=0px, 2=4px, 3=8px, 4=12px, 5=16px
+    (Opt::IslandScale, "topbar-island-scale.txt"), // 0=100%, else 80..130 %
+    (Opt::IslandExpandedW, "topbar-island-width.txt"), // 0 auto (304/288), else logical px
+    (Opt::IslandIdleH, "topbar-island-idle-h.txt"), // 0 auto (24), else logical px
+    (Opt::IslandPinSec, "topbar-island-pin-sec.txt"), // 0=10s, else seconds (5..60)
+    (Opt::IslandFlat, "topbar-island-flat.txt"), // 1: keep flat solid bg/line at rest (no white blend)
+    (Opt::IslandNoHover, "topbar-island-no-hover.txt"), // 1: click-only open (no accidental hover open)
+    (Opt::IslandNoDate, "topbar-island-no-date.txt"), // 1: hide date row in expanded idle
+    (Opt::IslandNoBat, "topbar-island-no-bat.txt"), // 1: hide battery in expanded idle
+    (Opt::IslandNoTrackHud, "topbar-island-no-track-hud.txt"), // 1: don't flash HUD on track change
+    (Opt::IslandHudMs, "topbar-island-hud-ms.txt"), // 0 auto, else ms duration (1000..6000)
+    (Opt::IslandXPos, "topbar-island-x-pct.txt"), // 0 center (50%), 1=15%, 2=33%, 3=50%, 4=67%, 5=85%
+    // --- Touchpad Gestures ---
+    (Opt::FourFingerUp, "topbar-4f-up.txt"), // 0 Task View (default), 1 off, 2 Switch apps, 3 Search, 4 Show desktop
+    (Opt::FourFingerDown, "topbar-4f-down.txt"), // 0 Minimize all / Show desktop (default), 1 off, 2 Task View, 3 Minimize active
+    (Opt::FourFingerSide, "topbar-4f-side.txt"), // 0 off (Windows'), 1 Switch apps, 2 Virtual desktops
+    (Opt::GestureSens, "topbar-gesture-sens.txt"), // 0 normal (0.12), 1 sensitive (0.08), 2 firm (0.18)
+    (Opt::ThreeFingerUp, "topbar-3f-up.txt"), // 0 off (Windows'), 1 Task View, 2 Show desktop
+    // --- Shell Flyout Hotkeys & OSD ---
+    (Opt::NoWinA, "topbar-no-win-a.txt"), // 1: let Windows handle Win+A instead of WinRust Quick Settings
+    (Opt::NoWinN, "topbar-no-win-n.txt"), // 1: let Windows handle Win+N instead of WinRust Calendar
+    (Opt::KeepWinVolOsd, "topbar-keep-win-vol-osd.txt"), // 1: don't swallow volume keys when Explorer is up
+    // --- Icon Colors, File Manager, Task View, Organic Island & Start Customization ---
+    (Opt::MuteColor, "topbar-mute-color.txt"), // 0 red (default), 1 text, 2 accent, 3 dim
+    (Opt::BatteryColor, "topbar-battery-color.txt"), // 0 green/red (default), 1 text, 2 accent, 3 dim
+    (Opt::UseWinTaskView, "topbar-use-win-taskview.txt"), // 0 WinRust grid (default), 1 Windows Task View
+    (Opt::FileManagerApp, "topbar-file-manager.txt"), // 0 Rust Explorer (default), 1 EdenExplorer, 2 Windows Explorer
+    (Opt::IslandOrganic, "topbar-island-organic.txt"), // 1: organic sticky curved concave ears blending into screen edge
+    (Opt::IslandEarPx, "topbar-island-ear-px.txt"), // 0 auto (14), else px (8/14/20/28)
+    (Opt::IslandClockStyle, "topbar-island-clock-style.txt"), // 0 default, 1 accent colon, 2 two-tone, 3 editorial light, 4 mono, 5 dot
+    (Opt::IslandShowSecs, "topbar-island-show-secs.txt"), // 1: show seconds in island compact clock
+    (Opt::IslandFontIdx, "topbar-island-font.txt"), // 0 global UI font, 1..7 preset fonts
+    (Opt::StartWidthPx, "topbar-start-width.txt"), // 0 auto (560), else logical px
+    (Opt::StartRowHPx, "topbar-start-row-h.txt"), // 0 auto (40), else logical px
+    (Opt::PanelRadius, "topbar-panel-radius.txt"), // 0 auto (16), 1=0, 2=8, 3=16, 4=24
+    (Opt::PanelBorder, "topbar-panel-border.txt"), // 0 auto, 1 none, 2 accent, 3 line, 4 subtle
+    (Opt::PanelNoBackdrop, "topbar-panel-no-backdrop.txt"), // 1: disable style backdrop pattern in panels
+    (Opt::StartNoBadges, "topbar-start-no-badges.txt"), // 1: hide "App" badge label on Start rows
+    (Opt::StartNoHeaders, "topbar-start-no-headers.txt"), // 1: hide letter headers in Start
+    (Opt::StartNoFoot, "topbar-start-no-foot.txt"), // 1: hide footer user / power bar in Start
+    (Opt::StartNoKbd, "topbar-start-no-kbd.txt"), // 1: hide keyboard icon in Start search box
+    (Opt::PanelAcrylic, "topbar-panel-acrylic.txt"), // 0 off, 1 Acrylic (SWCA), 2 Blur (SWCA)
+    (Opt::StartSearchStyle, "topbar-start-search-style.txt"), // 0 pill (36), 1 rounded (10), 2 square (0), 3 borderless
+    (Opt::SwBackdrop, "topbar-sw-backdrop.txt"), // 0 Solid, 1 Acrylic, 2 Blur
+    (Opt::SwOpacity, "topbar-sw-opacity.txt"), // 0 Auto, else 20..95 %
+    (Opt::SwDim, "topbar-sw-dim.txt"), // 0 Off, 1 25%, 2 45%, 3 65%, 4 80%
+    (Opt::Clock24h, "topbar-clock-24h.txt"), // 0 Auto, 1 24-hour, 2 12-hour
+    (Opt::ClockWeekday, "topbar-clock-weekday.txt"), // 0 Off, 1 Short (Mon), 2 Full (Monday)
+    (Opt::ClockDateStyle, "topbar-clock-date-style.txt"), // 0 System, 1 DD.MM.YYYY, 2 DD MMM, 3 YYYY-MM-DD, 4 MM/DD
+    (Opt::ClockColor, "topbar-clock-color.txt"), // 0 Theme text, 1 Accent, 2 Dim
+    (Opt::ClockLayout, "topbar-clock-layout.txt"), // 0 Stacked, 1 Single line
+    (Opt::ClockWeight, "topbar-clock-weight.txt"), // 0 Semibold, 1 Regular, 2 Compact
+    (Opt::ClockTimeSize, "topbar-clock-time-size.txt"), // 0 Auto (15px), 1=12, 2=14, 3=16, 4=18, 5=20
+    (Opt::ClockDateSize, "topbar-clock-date-size.txt"), // 0 Auto (11px), 1=10, 2=11, 3=12, 4=14
+    (Opt::ClockAlign, "topbar-clock-align.txt"), // 0 Center, 1 Right, 2 Left
+    (Opt::ClockGap, "topbar-clock-gap.txt"), // 0 Auto, 1 Tight, 2 Wide
+    (Opt::ClockPad, "topbar-clock-pad.txt"), // 0 Auto (6px), 1 Compact (3px), 2 Wide (12px)
+    (Opt::ClockSep, "topbar-clock-sep.txt"), // 0 Space, 1 ·, 2 —, 3 |
+    (Opt::ClockFontIdx, "topbar-clock-font.txt"), // 0 UI font, 1..6 preset clock fonts
+    (Opt::StartCompactSearch, "topbar-start-compact-search.txt"), // 1: compact search bar until typing
+    (Opt::StartFromTop, "topbar-start-from-top.txt"), // 1: open Start/Search from top with organic blob morph
+    (Opt::NoWinV, "topbar-no-win-v.txt"), // 1: let Windows handle Win+V instead of WinRust clipboard menu
+    (Opt::ScreentoneMode, "topbar-screentone.txt"), // 0 off, 1 Dots 45°, 2 Contour Rings 45°, 3 Gradient 45°
+    (Opt::ScreentoneTarget, "topbar-screentone-target.txt"), // 0 Both, 1 Taskbar only, 2 Island only
+    (Opt::ScreentoneScale, "topbar-screentone-scale.txt"), // 0 Auto(7), 1 Fine(5), 2 Medium(7), 3 Coarse(10), 4 Bold(13)
+    (Opt::ScreentoneOpacity, "topbar-screentone-opacity.txt"), // 0 Auto(34%), 1=16%, 2=28%, 3=44%, 4=62%, 5=80%
+    (Opt::ScreentoneTint, "topbar-screentone-tint.txt"), // 0 Theme Ink, 1 Accent, 2 Dual Rim (ink dots + accent contour)
+    (Opt::IslandSwapStyle, "topbar-island-swap-style.txt"), // 0 Chevrons, 1 Organic Wave, 2 Screentone Wave, 3 Glitch Slice
+    (Opt::GraphSearch, "topbar-graph-search.txt"), // 0 current search, 1 graph search overlay
+    (Opt::GraphNoScreentone, "topbar-graph-no-screentone.txt"), // 0 screentone FX on, 1 off
+    (Opt::GraphDirMode, "topbar-graph-dir-mode.txt"), // 0 fixed per letter, 1 random (fit screen)
+    (Opt::GraphNodeSize, "topbar-graph-node-size.txt"), // 0 normal, 1 small, 2 large, 3 XL
+    (Opt::GraphEdgeLen, "topbar-graph-edge-len.txt"), // 0 normal, 1 compact, 2 wide
+    (Opt::GraphEdgeStyle, "topbar-graph-edge-style.txt"), // 0 bridge + glow, 1 organic bridge, 2 glow line
+    (Opt::GraphWarp, "topbar-graph-warp.txt"), // 0 normal, 1 off, 2 subtle, 3 strong
+    (Opt::GraphOpacity, "topbar-graph-opacity.txt"), // 0 92%, 1 65%, 2 80%, 3 100%
+    (Opt::GraphSpeed, "topbar-graph-speed.txt"), // 0 normal, 1 snappy, 2 fluid
+    (Opt::GraphNoGlow, "topbar-graph-no-glow.txt"), // 0 glow on, 1 off
+    (Opt::GraphMaxResults, "topbar-graph-max-results.txt"), // 0 6, 1 4, 2 8, 3 12
+    (Opt::GraphDim, "topbar-graph-dim.txt"), // 0 light 25%, 1 off, 2 medium 42%, 3 strong 60%, 4 deep 78%
+    (Opt::GraphSeedSize, "topbar-graph-seed-size.txt"), // 0 1.55x, 1 1.15x, 2 1.9x, 3 2.3x
+    (Opt::GraphSeedIcon, "topbar-graph-seed-icon.txt"), // 0 lens, 1 pulse rings, 2 reticle, 3 cursor, 4 none
+    (Opt::GraphSeedIconSize, "topbar-graph-seed-icon-size.txt"), // 0 medium, 1 small, 2 large, 3 XL
+    (Opt::GraphSeedNoRings, "topbar-graph-seed-no-rings.txt"), // 0 rings/orbit on, 1 off
+    (Opt::GraphSeedNoHint, "topbar-graph-seed-no-hint.txt"), // 0 hint on, 1 off
+    (Opt::GraphBlobColor, "topbar-graph-blob-color.txt"), // 0 theme blend, 1 deep dark, 2 vivid accent, 3 muted, 4 light ink
+    (Opt::GraphUppercase, "topbar-graph-uppercase.txt"), // 0 as typed, 1 UPPER, 2 lower
+    (Opt::GraphNodeSpread, "topbar-graph-node-spread.txt"), // 0 subtle, 1 uniform, 2 playful
+    (Opt::GraphFontIdx, "topbar-graph-font.txt"), // 0 global UI, 1..7 preset fonts
+    (Opt::GraphLetterSize, "topbar-graph-letter-size.txt"), // 0 normal, 1 small, 2 large, 3 XL
+    (Opt::GraphTipHighlight, "topbar-graph-tip-highlight.txt"), // 0 accent ring, 1 brighter fill, 2 off
+    (Opt::GraphEdgeWidth, "topbar-graph-edge-width.txt"), // 0 normal, 1 hairline, 2 bold, 3 chunky
+    (Opt::GraphEdgeGlowSize, "topbar-graph-edge-glow-size.txt"), // 0 normal, 1 tight, 2 wide, 3 intense
+    (Opt::GraphNoSpark, "topbar-graph-no-spark.txt"), // 0 spark on, 1 off
+    (Opt::GraphStBand, "topbar-graph-st-band.txt"), // 0 normal, 1 tight, 2 wide, 3 dramatic
+    (Opt::GraphStScale, "topbar-graph-st-scale.txt"), // 0 follow global, 1 fine, 2 medium, 3 coarse, 4 bold
+    (Opt::GraphStTint, "topbar-graph-st-tint.txt"), // 0 follow global, 1 accent, 2 ink, 3 light glow
+    (Opt::GraphCardPos, "topbar-graph-card-pos.txt"), // 0 auto/right, 1 left, 2 below, 3 above
+    (Opt::GraphCardWidth, "topbar-graph-card-width.txt"), // 0 268, 1 220, 2 330, 3 400
+    (Opt::GraphCardOpacity, "topbar-graph-card-opacity.txt"), // 0 94%, 1 72%, 2 85%, 3 100%
+    (Opt::GraphCardBorder, "topbar-graph-card-border.txt"), // 0 accent, 1 subtle line, 2 none
+    (Opt::GraphCardNoRings, "topbar-graph-card-no-rings.txt"), // 0 icon rings on, 1 off
+    (Opt::GraphCardNoScreentone, "topbar-graph-card-no-screentone.txt"), // 0 card screentone on, 1 off
+    (Opt::GraphNoBounce, "topbar-graph-no-bounce.txt"), // 0 spring bounce on, 1 off
+    (Opt::GraphLinePattern, "topbar-graph-line-pattern.txt"), // 0 solid, 1 dashed, 2 dotted, 3 double, 4 wave, 5 tapered, 6 arrow, 7 flow
+    (Opt::GraphLineColor, "topbar-graph-line-color.txt"), // 0 accent, 1 text, 2 white, 3 dim, 4 gradient, 5 rainbow, 6 custom
+    (Opt::GraphLineCustomCol, "topbar-graph-line-custom-col.txt"), // COLORREF with 0x01000000 flag when set
+    (Opt::GraphLineCoreMode, "topbar-graph-line-core.txt"), // 0 bright core, 1 pure color, 2 aura only
+    (Opt::GraphLineOpacity, "topbar-graph-line-opacity.txt"), // 0 90%, 1 35%, 2 60%, 3 100%
+    (Opt::GraphLineDashLen, "topbar-graph-line-dash.txt"), // 0 normal, 1 fine, 2 wide
+    (Opt::GraphNoCardLine, "topbar-graph-no-card-line.txt"), // 0 card connector on, 1 off
+    (Opt::IslandNoPushLens, "topbar-island-no-push-lens.txt"), // 0 push-out lens enabled while expanded, 1 off
+    (Opt::IslandPushStrength, "topbar-island-push-strength.txt"), // 0 auto(100%), else 40..=200 (%)
+    (Opt::IslandNoDeskAnim, "topbar-island-no-desk-anim.txt"), // 0 desk-switch animation on, 1 disabled in island
+    (Opt::GraphQuick, "topbar-graph-quick.txt"), // 0 classic Quick Settings, 1 graph-style organic Quick Settings
+    (Opt::GraphBar, "topbar-graph-bar.txt"), // 0 current taskbar, 1 graph-style organic liquid-ink taskbar
+    (Opt::GraphIsland, "topbar-graph-island.txt"), // 0 current island, 1 graph-style organic liquid-ink island
 ];
 
 thread_local! {
@@ -528,7 +733,7 @@ thread_local! {
 
 
 const CHARGE_BARS: i32 = 4;
-const CHARGE_STEP_MS: u64 = 400; // one bar more per step
+const CHARGE_STEP_MS: u64 = 33; // ~30 fps smooth charging shimmer wave
 
 thread_local! {
     static WIN_DIRTY: Cell<bool> = const { Cell::new(false) }; // a window refresh is already scheduled (timer 8)
@@ -584,6 +789,85 @@ const WINX_KEYS: [&str; 21] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i",
 // ---------- window magnet (#133): a dragged window that ends near a screen edge or another window's edge sticks to it ----------
 
 
+pub(crate) fn mute_icon_color() -> u32 {
+    match opt(Opt::MuteColor) {
+        1 => pal().text,
+        2 => pal().accent,
+        3 => pal().dim,
+        _ => BAD,
+    }
+}
+
+pub(crate) fn battery_icon_color(pct: i32, ac: bool) -> u32 {
+    match opt(Opt::BatteryColor) {
+        1 => pal().text,
+        2 => pal().accent,
+        3 => pal().dim,
+        _ if ac => GOOD,
+        _ if pct <= 15 => BAD,
+        _ => pal().text,
+    }
+}
+
+pub(crate) unsafe fn launch_preferred_file_manager() {
+    let pick = opt(Opt::FileManagerApp);
+    if pick == 1 {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let eden = PathBuf::from(local).join(r"Programs\EdenExplorer\EdenExplorer.exe");
+            if eden.is_file() {
+                let _ = i18n::launch::program(&eden.to_string_lossy());
+                return;
+            }
+        }
+    }
+    if pick == 0 {
+        let rx = file_manager::replacement().or_else(|| {
+            std::env::var_os("ProgramFiles")
+                .map(|p| PathBuf::from(p).join(r"rust-explorer\rust-explorer.exe"))
+                .filter(|p| p.is_file())
+        });
+        if let Some(exe) = rx {
+            let _ = i18n::launch::program(&exe.to_string_lossy());
+            return;
+        }
+    }
+    open(&wide(winrust_common::THIS_PC));
+}
+
+pub(crate) unsafe fn toggle_task_view() {
+    if opt(Opt::UseWinTaskView) != 0 && !find_other("Shell_TrayWnd").is_null() {
+        keys(&[VK_LWIN, VK_TAB]);
+        return;
+    }
+    if IsWindowVisible(SWWND.get()) != 0 {
+        SWITCHING.store(false, Relaxed);
+        alt_done(true);
+    } else {
+        SWITCHING.store(true, Relaxed);
+        alt_tab(false);
+        // no Alt to release here, so an outside click has to close it (#863)
+        SetTimer(SWWND.get(), SW_OUTSIDE_TIMER, 30, None);
+    }
+}
+
+pub(crate) unsafe fn open_search() {
+    if opt(Opt::StartFromTop) != 0 && !mac() {
+        fly::toggle_start();
+        return;
+    }
+    // our search (rs-launcher listens for Alt+Space); without it the Start panel's own search
+    let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rs-search\rs-launcher.exe")).filter(|p| p.is_file());
+    if let Some(exe) = exe {
+        if !open_launcher() {
+            // killed: restart it; faked Alt+Space opens the window menu (#291)
+            let _ = i18n::launch::program(&exe.to_string_lossy());
+            fly::toggle_start();
+        }
+    } else {
+        fly::toggle_start();
+    }
+}
+
 unsafe fn click(h: i32, left: bool, mid: bool) {
     liquid::note(&format!("click {h} left {left}"));
     match h {
@@ -600,35 +884,11 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 }
             }
         }
-        SEARCH if left => {
-            // our search (rs-launcher listens for Alt+Space); without it the Start panel's own search
-            let exe = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"rs-search\rs-launcher.exe")).filter(|p| p.is_file());
-            if let Some(exe) = exe {
-                if !open_launcher() {
-                    // killed: restart it; faked Alt+Space opens the window menu (#291)
-                    let _ = i18n::launch::program(&exe.to_string_lossy());
-                    fly::toggle(fly::Kind::Start);
-                }
-            } else {
-                fly::toggle(fly::Kind::Start);
-            }
-        }
-        // virtual desktops (#83). Task View lives in explorer's shell: without it Win+Tab does nothing (#120), so the button
-        // opens our window grid instead (the Alt+Tab one: click a card, arrows + Enter, Esc or the button again closes)
-        TASKVIEW if left && !find_other("Shell_TrayWnd").is_null() => keys(&[VK_LWIN, VK_TAB]),
+        SEARCH if left => open_search(),
+        // virtual desktops (#83): always honor UseWinTaskView (0 = WinRust grid, 1 = Windows Task View)
+        TASKVIEW if left => toggle_task_view(),
         // right click: the virtual desktops (#367). Windows' own shortcuts for them need Explorer, like Win+Tab above
         TASKVIEW if !left && !mid && !find_other("Shell_TrayWnd").is_null() => desktops_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TASKVIEW)),
-        TASKVIEW if left => {
-            if IsWindowVisible(SWWND.get()) != 0 {
-                SWITCHING.store(false, Relaxed);
-                alt_done(true);
-            } else {
-                SWITCHING.store(true, Relaxed);
-                alt_tab(false);
-                // no Alt to release here, so an outside click has to close it (#863)
-                SetTimer(SWWND.get(), SW_OUTSIDE_TIMER, 30, None);
-            }
-        }
         // left: the language picker; right: straight to the next one (Win+Space is explorer's, gone under rs-shell)
         LANG if left => lang_menu(BAR.load(Relaxed) as HWND),
         LANG => next_lang(BAR.load(Relaxed) as HWND, false),
@@ -688,7 +948,13 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 ti.into_iter().for_each(|ti| tray_click(ti, left));
             }
         }
-        0 if left => fly::toggle_click(fly::Kind::Start),
+        0 if left => {
+            if opt(Opt::GraphSearch) != 0 {
+                fly::toggle_start();
+            } else {
+                fly::toggle_click(fly::Kind::Start);
+            }
+        }
         0 => start_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), 0)),
         1.. => {
             if mid && opt(Opt::MidNew) != 0 {
@@ -966,10 +1232,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
         }
-        WM_TIMER if wp == 3 => fs_update(hwnd),
+        WM_TIMER if wp == 3 => {
+            fs_update(hwnd);
+            let mode = opt(Opt::BarAcrylic);
+            if matches!(mode, 1 | 2) && !BUSY.get() && !mac() && !style().glass() {
+                let ta = acrylic::bar_tint_alpha(mode, opt(Opt::BarAcrylicTint));
+                if acrylic::bar_needs_refresh(hwnd, mode, pal().bg, ta) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+        }
         WM_TIMER if wp == 44 => edge_watch(hwnd),
         WM_TIMER if wp == 45 => drop_target::bring_rest(hwnd), // a drag rested on an app button: its first window comes forward
         WM_TIMER if wp == 46 => drop_target::drag_tick(), // a drag is over the bar: its picture stays above the bar, the cancel is polled
+        WM_TIMER if wp == FS_DESK_TIMER => on_desktop_switch_settle(hwnd),
         EXPLORER_GONE => explorer_gone(hwnd),
         CLOSE_HOST => if wp == 0 { release_host(hwnd); } else { restore_host(); },
         WM_TIMER if wp == HOST_TIMER => host_back(hwnd),
@@ -1006,7 +1282,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
-        WIN_START => fly::toggle(fly::Kind::Start),
+        WIN_START => fly::toggle_start(),
+        WIN_A => fly::toggle_quick(),
+        WIN_N => fly::toggle(fly::Kind::Cal),
+        WIN_TAB => toggle_task_view(),
+        OPEN_BAR_SETTINGS => bar_settings_at(wp),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
         WIN_ARROW => win_arrow(wp, lp == 1),
@@ -1025,6 +1305,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         NEXT_LANG => next_lang(hwnd, wp == 1),
         TILE_WINDOWS => tile_windows(),
         ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)),
+        ALT_UP if wp == 10 => alt_move_step(SW.with_borrow(|(_, i)| *i), -1),
+        ALT_UP if wp == 11 => alt_move_step(SW.with_borrow(|(_, i)| *i), 1),
+        ALT_UP if (20..=28).contains(&wp) => alt_move_to(SW.with_borrow(|(_, i)| *i), wp - 20),
+        ALT_UP if wp == 30 => alt_new_desktop(),
         ALT_UP => alt_done(wp == 1),
         TOAST => {
             let fresh: Vec<notif::Note> = notif::FRESH.lock().unwrap().drain(..).collect();
@@ -1050,8 +1334,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             KillTimer(hwnd, 2);
-            if show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I), false) {
-                SetTimer(hwnd, 6, 1200, None);
+            if !(opt(Opt::Island) != 0 && opt(Opt::IslandQuiet) == 0) {
+                if show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I), false) {
+                    SetTimer(hwnd, 6, 1200, None);
+                }
             }
             InvalidateRect(hwnd, null(), 0);
         }
@@ -1253,6 +1539,41 @@ fn main() {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             std::process::exit(if activate_here(id) { 0 } else { 1 }); // the exit code tells whether the app started
         }
+        if std::env::args().any(|a| a == "--bar-settings" || a.starts_with("--bar-settings=")) {
+            let sec: usize = {
+                let args: Vec<String> = std::env::args().collect();
+                args.iter()
+                    .position(|a| a == "--bar-settings" || a.starts_with("--bar-settings="))
+                    .and_then(|i| {
+                        args[i]
+                            .strip_prefix("--bar-settings=")
+                            .or_else(|| args.get(i + 1).map(String::as_str))
+                            .and_then(|s| s.parse().ok())
+                    })
+                    .unwrap_or(0)
+            };
+            let bar = FindWindowW(wide("topbar").as_ptr(), null());
+            if !bar.is_null() {
+                PostMessageW(bar, OPEN_BAR_SETTINGS, sec, 0);
+            } else {
+                SetProcessDPIAware();
+                let dc = GetDC(null_mut());
+                let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
+                SCALE.set(s);
+                SCALE_BITS.store(s.to_bits(), Relaxed);
+                ReleaseDC(null_mut(), dc);
+                let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
+                inp.GdiplusVersion = 1;
+                GdiplusStartup(&mut tok, &inp, null_mut());
+                settings::bar_settings_at(sec);
+                let mut msg: MSG = zeroed();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            return;
+        }
         if std::env::args().any(|a| a == "--restore") {
             show_taskbar(saved_taskbar_state().unwrap_or(ABS_ALWAYSONTOP as usize));
             forget_taskbar_state();
@@ -1376,6 +1697,20 @@ fn main() {
         let (mut gtok, mut gin): (usize, GdiplusStartupInput) = (0, zeroed());
         gin.GdiplusVersion = 1;
         GdiplusStartup(&mut gtok, &gin, null_mut()); // anti-aliased shapes; fill() falls back to GDI if this failed
+        // Unlock full scheduling priority & disable Windows 11 EcoQoS throttling for smooth shell animations.
+        winrust_common::eco::disable_throttling();
+        let _ = windows_sys::Win32::System::Threading::SetPriorityClass(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            windows_sys::Win32::System::Threading::ABOVE_NORMAL_PRIORITY_CLASS,
+        );
+        // Unlock 1 ms timer resolution so 8 ms (120 fps) animations run smoothly instead of 15.6 ms ticks.
+        let winmm = LoadLibraryW(wide("winmm.dll").as_ptr());
+        if !winmm.is_null() {
+            if let Some(f) = GetProcAddress(winmm, b"timeBeginPeriod\0".as_ptr()) {
+                let begin: unsafe extern "system" fn(u32) -> u32 = std::mem::transmute(f);
+                let _ = begin(1);
+            }
+        }
         winrust_common::style::load_private_fonts(); // Inter for the macOS style, when it ships next to the exe
         TB_MSG.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         SH_MSG.set(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()));
@@ -1406,6 +1741,7 @@ fn main() {
         ChangeWindowMessageFilterEx(hwnd, TB_MSG.get(), MSGFLT_ALLOW, null_mut()); // explorer restarted (it runs unelevated)
         drop_target::install(hwnd); // OLE drops: a file on an app's button opens with it; WM_DROPFILES stays as well
         ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
+        ChangeWindowMessageFilterEx(hwnd, OPEN_BAR_SETTINGS, MSGFLT_ALLOW, null_mut());
         let fc = wide("topbar_trayfly");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fly_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: fc.as_ptr(), ..zeroed() });
         TRAYFLY.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, fc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
@@ -1644,9 +1980,8 @@ mod tests {
             assert!(SW_HOVER.get().is_none());
             opt.store(0, Relaxed);
             SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
-            assert_eq!(SW.with_borrow(|(_, i)| *i), 0, "hover still picks a window when enabled");
+            assert_eq!(SW.with_borrow(|(_, i)| *i), 1, "hover must not hijack selection in multitasking view");
             opt.store(1, Relaxed);
-            alt_tab(false);
 
             let close = SW_CARDS.with_borrow(|(cards, _)| thumbs::close_rect(&cards[0]));
             let at_close = ((close.top + 2) << 16 | (close.left + 2)) as isize;
@@ -1832,15 +2167,16 @@ mod tests {
         const LOCALES: [(u32, &str); 5] = [(0x0409, "en-US"), (0x0419, "ru-RU"), (0x0411, "ja-JP"), (0x0416, "pt-BR"), (0x0804, "zh-CN")];
         unsafe {
             SCALE.set(2.0); // the 200 % case, the tightest one: everything else scales with it
-            let [_, f_date, _, f_time] = bar_fonts(); // the fonts the bar paints the clock with
+            let [f_time, f_date] = clock_fonts(); // the fonts the bar paints the clock with
             let dc = CreateCompatibleDC(null_mut());
+            let pad = clock_pad_px();
             for (locale, name, seconds) in LOCALES.into_iter().flat_map(|(l, n)| [(l, n, false), (l, n, true)]) {
                 let (tm, dt) = clock_texts_of(locale, seconds);
                 assert!(!tm.is_empty() && !dt.is_empty(), "{name}: empty clock");
                 let (tw, dw) = (text_size(dc, f_time, &tm).0, text_size(dc, f_date, &dt).0);
                 let w = clock_cell_w(tw, dw);
-                assert!(tw <= w - 2 * sc(CLOCK_PAD), "{name}: the time {tm} does not fit its cell");
-                assert!(dw <= w - 2 * sc(CLOCK_PAD), "{name}: the date {dt} does not fit its cell");
+                assert!(tw <= w - 2 * sc(pad), "{name}: the time {tm} does not fit its cell");
+                assert!(dw <= w - 2 * sc(pad), "{name}: the date {dt} does not fit its cell");
                 assert!(w >= sc(CLOCK_MIN), "{name}: the cell is narrower than the minimum");
             }
             DeleteDC(dc);

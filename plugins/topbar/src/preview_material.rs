@@ -57,8 +57,13 @@ pub(super) struct Frame {
 
 impl Frame {
     pub(super) unsafe fn new(host: HWND, dc: HDC, bounds: RECT, glass: bool) -> Option<Self> {
+        Self::new_with_alpha(host, dc, bounds, glass.then_some((224, 251)))
+    }
+
+    pub(super) unsafe fn new_with_alpha(host: HWND, dc: HDC, bounds: RECT, bg_alpha: Option<(u8, u8)>) -> Option<Self> {
         let old = GetWindowLongPtrW(host, GWLP_USERDATA) != 0;
         let (w, h) = (bounds.right, bounds.bottom);
+        let glass = bg_alpha.is_some();
         let color = Buffer::new(dc, w, h, glass || old)?;
         let coverage = if glass { Buffer::new(dc, w, h, true) } else { None };
         let want = coverage.is_some();
@@ -72,12 +77,14 @@ impl Frame {
             }
         }
         let coverage = coverage.filter(|_| alpha);
-        if let Some(mask) = &coverage {
-            fill(mask.dc, bounds, rgb(224, 224, 224), 0);
-            let rim = sc(7);
-            let interior = RECT { left: rim, top: rim, right: w - rim, bottom: h - rim };
-            // Keep the interior quiet, even when the window behind the preview is full of text.
-            fill(mask.dc, interior, rgb(251, 251, 251), sc(6));
+        if let (Some(mask), Some((rim_a, int_a))) = (&coverage, bg_alpha) {
+            fill(mask.dc, bounds, rgb(rim_a, rim_a, rim_a), 0);
+            if int_a != rim_a {
+                let rim = sc(7);
+                let interior = RECT { left: rim, top: rim, right: w - rim, bottom: h - rim };
+                // Keep the interior quiet, even when the window behind the preview is full of text.
+                fill(mask.dc, interior, rgb(int_a, int_a, int_a), sc(6));
+            }
         }
         Some(Self { color, coverage, bounds, alpha })
     }
@@ -85,7 +92,21 @@ impl Frame {
     pub(super) fn dc(&self) -> HDC { self.color.dc }
 
     pub(super) unsafe fn opaque(&self, r: RECT, radius: i32) {
-        if let Some(mask) = &self.coverage { fill(mask.dc, r, rgb(255, 255, 255), radius); }
+        self.fill_mask(r, 255, radius);
+    }
+
+    pub(super) unsafe fn fill_mask(&self, r: RECT, alpha: u8, radius: i32) {
+        if let Some(mask) = &self.coverage { fill(mask.dc, r, rgb(alpha, alpha, alpha), radius); }
+    }
+
+    /// Flushes pending GDI drawing and exposes raw top-down BGRA pixel buffers for `color` and
+    /// optional `coverage` mask so fast effects can composite directly without extra DIB copies.
+    pub(super) unsafe fn raw_bits_mut(&mut self) -> (&mut [u8], Option<&mut [u8]>) {
+        GdiFlush();
+        let len = self.bounds.right.max(0) as usize * self.bounds.bottom.max(0) as usize * 4;
+        let color = std::slice::from_raw_parts_mut(self.color.bits, len);
+        let mask = self.coverage.as_ref().map(|m| std::slice::from_raw_parts_mut(m.bits, len));
+        (color, mask)
     }
 
     pub(super) unsafe fn present(&self, dc: HDC) {

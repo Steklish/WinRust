@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeySt
 const CLASS: &str = "topbar_island";
 const TIMER: usize = 1;
 const SNIP_TIMER: usize = 2; // the screenshot starts once the island is off the screen
-const FRAME_MS: u32 = 16;
+const FRAME_MS: u32 = 8;
 const WATCH_MS: u32 = 100; // at rest: the pointer, the volume and the timer are looked at this often; nothing is drawn
 const POLL_MS: u64 = 1500; // an open island reads the media at least this often, whatever moves (the events below are faster)
 const POLL_REST_MS: u64 = 6000; // a closed one only as a net under those events: each read costs some 10 ms of processor
@@ -33,16 +33,93 @@ fn stats() -> bool {
 }
 const GRACE_MS: u64 = 220; // and may leave an open island this long without closing it
 const IDLE_MS: u64 = 5000; // a pointer that lies still on the open island this long closes it: a player hides the pointer where it was left
-const PIN_MS: u64 = 10_000; // a click keeps it open this long after the pointer last moved on it, or left
+const PIN_MS: u64 = 10_000; // default click pin duration; overridden by IslandPinSec
+fn pin_ms() -> u64 {
+    match crate::opt(Opt::IslandPinSec) {
+        s @ 5..=120 => s as u64 * 1000,
+        _ => PIN_MS,
+    }
+}
+fn hud_ms(default_ms: u64) -> u64 {
+    match crate::opt(Opt::IslandHudMs) {
+        ms @ 800..=10_000 => ms as u64,
+        _ => default_ms,
+    }
+}
+fn isl_scale() -> f32 {
+    match crate::opt(Opt::IslandScale) {
+        p @ 75..=140 => p as f32 / 100.0,
+        _ => 1.0,
+    }
+}
+fn top_gap() -> f32 {
+    match crate::opt(Opt::IslandTopGap) {
+        1 => 0.0,
+        2 => 4.0,
+        3 => 8.0,
+        4 => 12.0,
+        5 => 16.0,
+        _ => TOP_GAP,
+    }
+}
+fn x_anchor_pct() -> f32 {
+    match crate::opt(Opt::IslandXPos) {
+        1 => 0.15,
+        2 => 0.33,
+        4 => 0.67,
+        5 => 0.85,
+        _ => 0.5,
+    }
+}
+fn island_radius_px(h: i32) -> f32 {
+    match crate::opt(Opt::IslandRadius) {
+        1 => 0.5, // square
+        2 => sc(16) as f32, // subtle 8px corner radius (diameter 16)
+        3 => sc(32) as f32, // medium 16px corner radius
+        4 => sc(48) as f32, // soft 24px corner radius
+        5 => h as f32,      // full pill capsule
+        _ => (h as f32).min(sc(if notch() { 40 } else { 52 }) as f32),
+    }
+}
 const WM_MEDIA: u32 = WM_APP + 41; // a media event came in: show it now
 const WM_KEYS: u32 = WM_APP + 42; // from the keyboard hook: wp 0 = a volume key, 1 = Caps Lock went down
 const WM_CAPS: u32 = WM_APP + 43; // Caps Lock after that key: wp 1 = on
+const WM_DESK_SW: u32 = WM_APP + 44; // virtual desktop switch triggered: wp = 1 right (+1), 0 left (-1)
+const DESK_ANIM_MS: u64 = 580; // calm short-travel fade-in/out chevron sweep
+const DESK_HOLD_MS: u64 = 640; // shrink back promptly once the chevron fades out
 
 // sizes in logical px (width, height)
 const NUB: (f32, f32) = (36.0, 4.0); // at rest
 const COMPACT: (f32, f32) = (92.0, 24.0); // the clock (when asked for), a running timer
 const COMPACT_WIDE: (f32, f32) = (172.0, 24.0); // the clock pill while music plays: the equalizer and the title
-const COMPACT_STATS: (f32, f32) = (300.0, 24.0); // the clock pill with the PC's stats (IslandStats)
+const COMPACT_STATS: (f32, f32) = (324.0, 24.0); // the clock pill with the PC's stats (IslandStats)
+
+const ISLAND_FONTS: [&str; 8] = [
+    "",
+    "Segoe UI Variable Display",
+    "Bahnschrift",
+    "Cascadia Mono",
+    "Consolas",
+    "Georgia",
+    "Trebuchet MS",
+    "Calibri",
+];
+
+fn island_font_face() -> &'static str {
+    let idx = crate::opt(Opt::IslandFontIdx) as usize;
+    ISLAND_FONTS.get(idx).copied().filter(|s| !s.is_empty()).unwrap_or_else(winrust_common::style::sans_face)
+}
+
+fn organic_ear(w: i32, h: i32, lh: f32) -> i32 {
+    if !notch() || crate::opt(Opt::IslandOrganic) == 0 || lh < 16.0 {
+        return 0;
+    }
+    let want = match crate::opt(Opt::IslandEarPx) {
+        e @ 6..=32 => e as i32,
+        _ => 14,
+    };
+    sc(want).min((h - 2).max(0)).min(w / 2).max(0)
+}
 const HUD: (f32, f32) = (196.0, 28.0); // a change, shown for a moment
 const EXPANDED: (f32, f32) = (304.0, 106.0); // with a player: track, position, controls
 const EXPANDED_IDLE: (f32, f32) = (288.0, 82.0); // nothing playing: the time, the buttons, the date
@@ -82,6 +159,14 @@ pub(crate) enum Btn {
     Date, // the date under the clock: opens the month
 }
 
+/// Active desktop-switch banner with animated progressive chevron arrows.
+struct DeskFlash {
+    name: String,
+    dir: i8, // +1 = moving right (>>>), -1 = moving left (<<<)
+    started: u64,
+    until: u64,
+}
+
 /// A change the island shows for a moment: an icon with a level (0..100) or, when the level is -1, a line of text.
 struct Hud {
     glyph: &'static str,
@@ -110,6 +195,7 @@ struct State {
     track: String, // the last title seen, to notice a new one
     phase: f32,    // the equalizer's animation clock
     shown: bool,
+    blur_cleared: bool,
     through: bool,   // clicks go through the window (always, unless it is open)
     dirty: bool,     // something it shows changed: draw at the next step
     last_frame: u64, // the tick of the last animation step: the spring runs on real time
@@ -126,14 +212,18 @@ struct State {
     bright: Option<i32>,
     no_lcd: bool,
     last_bright: u64,
+    desk_id: Vec<u8>,
+    desk_idx: Option<usize>,
+    pending_desk_dir: i8,
+    desk_flash: Option<DeskFlash>,
 }
 
 thread_local! {
     static ST: RefCell<State> = const { RefCell::new(State {
         hwnd: null_mut(), w: 0.0, h: 0.0, vw: 0.0, vh: 0.0, alpha: 0.0, hover: false, pinned: false, block: false, enter: 0, left: 0, pt: (0, 0), moved: 0,
-        hot: None, hud: None, track: String::new(), phase: 0.0, shown: false, through: true, dirty: false, last_frame: 0, last_draw: 0,
+        hot: None, hud: None, track: String::new(), phase: 0.0, shown: false, blur_cleared: false, through: true, dirty: false, last_frame: 0, last_draw: 0,
         last_poll: 0, last_watch: 0, last_top: 0, burst: 0, timer_end: 0, vol: None, out: String::new(), ac: None, bright: None,
-        no_lcd: false, last_bright: 0,
+        no_lcd: false, last_bright: 0, desk_id: Vec::new(), desk_idx: None, pending_desk_dir: 1, desk_flash: None,
     }) };
 }
 thread_local! {
@@ -184,10 +274,13 @@ unsafe fn fullscreen_app() -> bool {
     }
     thread_local! { static FS: Cell<(u64, bool)> = const { Cell::new((0, false)) }; }
     let (at, v) = FS.get();
-    if now().saturating_sub(at) < 500 {
+    if now().saturating_sub(at) < 250 {
         return v;
     }
-    let v = crate::quns_fullscreen();
+    let bar = BAR.load(Relaxed) as HWND;
+    let covers_bar = !bar.is_null()
+        && crate::fullscreen_monitors(bar).iter().any(|&m| m == crate::barmon::rect());
+    let v = covers_bar || crate::quns_fullscreen();
     FS.set((now(), v));
     v
 }
@@ -195,7 +288,7 @@ unsafe fn fullscreen_app() -> bool {
 /// Does the open island stay open? `over`: the pointer is on it; `quiet`: ms since the pointer last moved there, or
 /// since it left; `pinned`: a click asked to keep it. Nothing keeps it open for good.
 pub(crate) fn stays_open(over: bool, quiet: u64, pinned: bool) -> bool {
-    quiet < if pinned { PIN_MS } else if over { IDLE_MS } else { GRACE_MS }
+    quiet < if pinned { pin_ms() } else if over { IDLE_MS } else { GRACE_MS }
 }
 
 /// Which size the island wants now. Pure, so the rules have tests. `open`: the pointer opened it or a click keeps it
@@ -219,18 +312,27 @@ pub(crate) fn target(open: bool, hud: bool, rest: u32, timer: bool, covered: boo
 }
 
 fn dims(s: Size, wide: bool, has_media: bool) -> (f32, f32) {
+    let custom_w = match crate::opt(Opt::IslandExpandedW) {
+        w @ 240..=520 => Some(w as f32),
+        _ => None,
+    };
+    let custom_idle_h = match crate::opt(Opt::IslandIdleH) {
+        h @ 18..=44 => h as f32,
+        _ => COMPACT.1,
+    };
     let (w, h) = match s {
         Size::Hidden => (NUB.0, 2.0),
         Size::Nub => NUB,
-        Size::Compact if wide => COMPACT_WIDE,
-        Size::Compact if stats() => COMPACT_STATS,
-        Size::Compact => COMPACT,
+        Size::Compact if wide => (COMPACT_WIDE.0, custom_idle_h),
+        Size::Compact if stats() => (COMPACT_STATS.0, custom_idle_h),
+        Size::Compact => (COMPACT.0, custom_idle_h),
         Size::Hud => HUD,
-        Size::Expanded if has_media => EXPANDED,
-        Size::Expanded => EXPANDED_IDLE,
+        Size::Expanded if has_media => (custom_w.unwrap_or(EXPANDED.0), EXPANDED.1),
+        Size::Expanded => (custom_w.map_or(EXPANDED_IDLE.0, |w| (w - 16.0).max(240.0)), EXPANDED_IDLE.1),
     };
+    let k = isl_scale();
     // the notch's extra height is for what it shows; the line at rest stays as thin as it is
-    (w, h + if notch() && !matches!(s, Size::Hidden | Size::Nub) { NOTCH_EXTRA } else { 0.0 })
+    (w * k, h * k + if notch() && !matches!(s, Size::Hidden | Size::Nub) { NOTCH_EXTRA } else { 0.0 })
 }
 
 /// One step of a critically-damped-ish spring toward `to` (Apple's island overshoots a touch: so does this).
@@ -249,7 +351,7 @@ pub(crate) fn spring(mut x: f32, mut v: f32, to: f32, dt: f32) -> (f32, f32) {
 
 /// The window's top-left y in screen px: under a bar at the top, else at the screen edge (a notch touches it).
 unsafe fn top_y() -> i32 {
-    edge_y() + if notch() { 0 } else { sc(TOP_GAP as i32) }
+    edge_y() + if notch() { 0 } else { sc(top_gap().round() as i32) }
 }
 
 /// The y the island's zone starts at: the screen's top edge, or the lower edge of a bar that is there.
@@ -464,6 +566,32 @@ pub(crate) fn keys(kind: usize) {
     }
 }
 
+/// Signals the `cyber-bg` live wallpaper daemon (if running) to fire its full-screen desktop-swap
+/// chevron FX immediately via a named Win32 event (~50 ns, zero disk I/O).
+unsafe fn signal_wallpaper_swap(right: bool) {
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent};
+    let name = wide(if right { "Local\\cyber-bg-desk-right" } else { "Local\\cyber-bg-desk-left" });
+    let ev = OpenEventW(0x0002 /* EVENT_MODIFY_STATE */, 0, name.as_ptr());
+    if !ev.is_null() {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
+}
+
+/// Immediately triggers the directional progressive chevron animation in the island when switching desktops
+/// (`delta > 0` points right `)))>`, `delta < 0` points left `<(((`). Safe to call from any thread.
+pub(crate) fn desk_switched_dir(delta: isize) {
+    if delta == 0 {
+        return;
+    }
+    let right = delta > 0;
+    unsafe { signal_wallpaper_swap(right) };
+    let h = HWND_ISL.load(Relaxed) as HWND;
+    if !h.is_null() {
+        unsafe { PostMessageW(h, WM_DESK_SW, usize::from(right), 0) };
+    }
+}
+
 fn vol_glyph(pct: i32) -> &'static str {
     match pct {
         0 => "\u{E992}",
@@ -473,10 +601,95 @@ fn vol_glyph(pct: i32) -> &'static str {
     }
 }
 
-/// Looks for what the island shows by itself: the volume, the sound output, the charger, the brightness, the timer.
+/// Formats a 16-byte Windows GUID (mixed-endian) as uppercase `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
+pub(crate) fn format_guid(b: &[u8]) -> Option<String> {
+    if b.len() != 16 {
+        return None;
+    }
+    Some(format!(
+        "{{{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    ))
+}
+
+/// Reads the current virtual desktop GUID, its index in `VirtualDesktopIDs`, and its custom name (e.g. `MID`, `OSHA`, `DESNA`) from the registry.
+unsafe fn current_desktop() -> Option<(Vec<u8>, usize, String)> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegGetValueW};
+    let root = wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops");
+    let get_bin = |val: &str| -> Option<Vec<u8>> {
+        let name = wide(val);
+        let mut buf = vec![0u8; 1024];
+        let mut len = buf.len() as u32;
+        let rc = RegGetValueW(HKEY_CURRENT_USER, root.as_ptr(), name.as_ptr(), RRF_RT_REG_BINARY, null_mut(), buf.as_mut_ptr().cast(), &mut len);
+        (rc == 0).then(|| {
+            buf.truncate(len as usize);
+            buf
+        })
+    };
+    let cur = get_bin("CurrentVirtualDesktop")?;
+    let idx = get_bin("VirtualDesktopIDs")
+        .and_then(|ids| ids.as_chunks::<16>().0.iter().position(|c| c.as_slice() == cur.as_slice()))
+        .unwrap_or(0);
+    let guid = format_guid(&cur)?;
+    let dkey = wide(&format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops\Desktops\{guid}"));
+    let nval = wide("Name");
+    let mut sbuf = [0u16; 128];
+    let mut slen = (sbuf.len() * 2) as u32;
+    let src = RegGetValueW(HKEY_CURRENT_USER, dkey.as_ptr(), nval.as_ptr(), RRF_RT_REG_SZ, null_mut(), sbuf.as_mut_ptr().cast(), &mut slen);
+    if src == 0 && slen >= 2 {
+        let n = (slen as usize / 2).saturating_sub(1);
+        let s = String::from_utf16_lossy(&sbuf[..n]).trim().to_string();
+        if !s.is_empty() {
+            return Some((cur, idx, s));
+        }
+    }
+    Some((cur, idx, tf!("Рабочий стол {}", "Desktop {}", idx + 1)))
+}
+
+/// Looks for what the island shows by itself: virtual desktop switches, volume, sound output, charger, brightness, timer.
 /// Cheap (no drawing, nothing asked of another process but the screen's brightness twice a second), called about
 /// ten times a second.
 unsafe fn watch(t: u64) {
+    let desk = current_desktop();
+    let (desk_changed, desk_switched, fire_wall_dir) = ST.with_borrow_mut(|s| {
+        let Some((id, idx, label)) = desk else { return (false, false, None) };
+        let open = s.hover || s.pinned;
+        let switched = !s.desk_id.is_empty() && s.desk_id != id;
+        let inferred_dir: i8 = match s.desk_idx {
+            Some(old) if idx > old => 1,
+            Some(old) if idx < old => -1,
+            _ => s.pending_desk_dir,
+        };
+        s.desk_id = id;
+        s.desk_idx = Some(idx);
+        let recent_internal = s.desk_flash.as_ref().is_some_and(|df| t.saturating_sub(df.started) < 260);
+        let wall_dir = (switched && !recent_internal).then_some(inferred_dir > 0);
+        if switched && !open && hud_on() && crate::opt(Opt::IslandNoDeskAnim) == 0 {
+            // Keep the animation start time if WM_DESK_SW already fired instants ago so the burst never jumps back.
+            let started = s.desk_flash.as_ref()
+                .filter(|df| t.saturating_sub(df.started) < 260)
+                .map_or(t, |df| df.started);
+            let dir = if recent_internal { s.pending_desk_dir } else { inferred_dir };
+            s.pending_desk_dir = dir;
+            s.desk_flash = Some(DeskFlash { name: label, dir, started, until: t + DESK_HOLD_MS });
+            s.dirty = true;
+            return (true, true, wall_dir);
+        }
+        (switched, false, wall_dir)
+    });
+    if let Some(right) = fire_wall_dir {
+        signal_wallpaper_swap(right);
+    }
+    if desk_changed {
+        crate::on_desktop_switch();
+    }
+    if desk_switched {
+        crate::fly::close_if_detached();
+        let h = ST.with_borrow(|s| s.hwnd);
+        if !h.is_null() {
+            SetTimer(h, TIMER, FRAME_MS, None);
+        }
+    }
     let rang = ST.with_borrow_mut(|s| {
         let rang = s.timer_end != 0 && t >= s.timer_end;
         if rang {
@@ -541,6 +754,129 @@ unsafe fn watch(t: u64) {
     });
 }
 
+fn island_push_strength() -> u32 {
+    match crate::opt(Opt::IslandPushStrength) {
+        p @ 40..=200 => p,
+        _ => 100,
+    }
+}
+
+/// Publishes the expanded Dynamic Island's screen box into shared memory (`Local\winrust-island-lens`)
+/// so `cyber-bg`'s DXGI overlay pushes underlying desktop/window pixels cleanly outward until minimized.
+unsafe fn publish_island_lens(hwnd: HWND, lh: f32, lw: f32, fs: bool, alpha: f32) {
+    use windows_sys::Win32::System::{
+        Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE},
+        SystemInformation::GetTickCount,
+        Threading::{OpenEventW, SetEvent},
+    };
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    const LENS_MAP: &str = "Local\\winrust-island-lens";
+    const LENS_EV: &str = "Local\\winrust-island-lens-ev";
+
+    struct LensIpc {
+        _map: windows_sys::Win32::Foundation::HANDLE,
+        ptr: *mut u32,
+        excluded: bool,
+        was_active: bool,
+    }
+    thread_local! {
+        static LENS_IPC: RefCell<Option<LensIpc>> = const { RefCell::new(None) };
+    }
+
+    let k = isl_scale();
+    let idle_h = match crate::opt(Opt::IslandIdleH) {
+        h @ 18..=40 => h as f32,
+        _ => COMPACT.1,
+    };
+    // Trigger smoothly once the island grows past compact/desk-flash height toward Expanded.
+    let rest_h = (42.0 * k).max(idle_h * k + 4.0);
+    let full_h = EXPANDED_IDLE.1 * k;
+    let expand = ((lh - rest_h) / (full_h - rest_h).max(16.0)).clamp(0.0, 1.0);
+    let detached = crate::island_morph::is_running() || crate::fly::quick_detached();
+    let lens_on = crate::opt(Opt::IslandNoPushLens) == 0;
+    let active = lens_on && !detached && !fs && alpha > 0.02 && expand > 0.005;
+
+    LENS_IPC.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            if !active {
+                return; // don't even allocate shared memory until the island actually expands once
+            }
+            let h = CreateFileMappingW(
+                windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE,
+                null(),
+                PAGE_READWRITE,
+                0,
+                9 * size_of::<u32>() as u32,
+                wide(LENS_MAP).as_ptr(),
+            );
+            if h.is_null() {
+                return;
+            }
+            let view = MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, 9 * size_of::<u32>());
+            if view.Value.is_null() {
+                CloseHandle(h);
+                return;
+            }
+            *slot = Some(LensIpc { _map: h, ptr: view.Value as *mut u32, excluded: false, was_active: false });
+        }
+        let Some(ipc) = slot.as_mut() else { return };
+        if active {
+            // Exclude island from DXGI capture BEFORE activating lens so zero dark border halo smears outward.
+            if !ipc.excluded && !hwnd.is_null() {
+                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                ipc.excluded = true;
+            }
+            let (cw_px, ch_px) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
+            let ear = organic_ear(cw_px, ch_px, lh);
+            let (pad_x, pad_top_skirt, _) = dissolve_pad(lh);
+            let win_w = cw_px + 2 * ear + 2 * pad_x;
+            let sx = crate::barmon::left() + ((crate::barmon::width() - win_w) as f32 * x_anchor_pct()).round() as i32;
+            let sy = top_y() - pad_top_skirt;
+            let core_left = sx + pad_x + ear;
+            let core_top = sy + pad_top_skirt;
+            let core_right = core_left + cw_px;
+            let core_bottom = core_top + ch_px;
+            let radius_px = (island_radius_px(ch_px) * 0.5).round().max(0.0) as u32;
+            let dst = std::slice::from_raw_parts_mut(ipc.ptr, 9);
+            dst[1] = core_left as u32;
+            dst[2] = core_top as u32;
+            dst[3] = core_right as u32;
+            dst[4] = core_bottom as u32;
+            dst[5] = expand.to_bits();
+            dst[6] = radius_px;
+            dst[7] = GetTickCount();
+            dst[8] = island_push_strength();
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            dst[0] = 1;
+            if !ipc.was_active {
+                ipc.was_active = true;
+                let ev = OpenEventW(0x0002 /* EVENT_MODIFY_STATE */, 0, wide(LENS_EV).as_ptr());
+                if !ev.is_null() {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+            }
+            // UIPI-safe Z-order guard: keep the expanded Dynamic Island strictly above `WinRustCyberBgScreenFx`.
+            crate::graph_search::keep_above_screenfx(hwnd);
+        } else if ipc.was_active || ipc.excluded {
+            let dst = std::slice::from_raw_parts_mut(ipc.ptr, 9);
+            dst[0] = 0;
+            dst[5] = 0.0f32.to_bits();
+            dst[7] = GetTickCount();
+            ipc.was_active = false;
+            if ipc.excluded && !hwnd.is_null() {
+                SetWindowDisplayAffinity(hwnd, 0);
+                ipc.excluded = false;
+            }
+            let ev = OpenEventW(0x0002 /* EVENT_MODIFY_STATE */, 0, wide(LENS_EV).as_ptr());
+            if !ev.is_null() {
+                SetEvent(ev);
+                CloseHandle(ev);
+            }
+        }
+    });
+}
+
 /// One frame: the spring, the fade, the window's place, the drawing; returns whether anything still moves.
 unsafe fn step(fs: bool) -> bool {
     let m = media();
@@ -551,20 +887,34 @@ unsafe fn step(fs: bool) -> bool {
     let (hwnd, moving, draw) = ST.with_borrow_mut(|s| {
         // a new track is named for a moment
         let title = m.as_ref().map(|m| m.title.clone()).unwrap_or_default();
-        if !title.is_empty() && title != s.track && !s.track.is_empty() && show && !(s.hover || s.pinned) {
-            s.flash(G_NOTE, title.clone(), -1, 2600);
+        if !title.is_empty() && title != s.track && !s.track.is_empty() && show && crate::opt(Opt::IslandNoTrackHud) == 0 && !(s.hover || s.pinned) {
+            s.flash(G_NOTE, title.clone(), -1, hud_ms(2600));
         }
         s.track = title;
         if s.hud.as_ref().is_some_and(|h| t >= h.until) {
             s.hud = None;
             s.dirty = true;
         }
+        if s.desk_flash.as_ref().is_some_and(|df| t >= df.until) {
+            s.desk_flash = None;
+            s.dirty = true;
+        }
         let timer = s.timer_end != 0;
-        let size = target(s.hover || s.pinned, s.hud.is_some(), rest_mode(), timer, cov, stats());
-        let wide = playing && !timer;
-        let (tw, th) = dims(size, wide, m.is_some());
+        let has_desk = s.desk_flash.is_some();
+        let desk_animating = s.desk_flash.as_ref().is_some_and(|df| t.saturating_sub(df.started) < DESK_ANIM_MS);
+        let size = target(s.hover || s.pinned, s.hud.is_some(), rest_mode(), timer || has_desk, cov, stats());
+        let wide = playing && !timer && !has_desk;
+        let (mut tw, mut th) = dims(size, wide, m.is_some());
+        if has_desk && size == Size::Compact {
+            tw = tw.max(276.0 * isl_scale());
+            th = th.max(40.0 * isl_scale());
+        }
         // real elapsed time: a late WM_TIMER must not slow the animation down (clamped after a rest)
-        let dt = (t.saturating_sub(s.last_frame) as f32 / 1000.0).clamp(0.004, 0.05) * speed();
+        let mut dt = (t.saturating_sub(s.last_frame) as f32 / 1000.0).clamp(0.004, 0.05) * speed();
+        // Return to normal resting size briskly once a desktop swap or transient HUD finishes.
+        if !has_desk && s.hud.is_none() && !(s.hover || s.pinned) && (s.w > tw + 2.0 || s.h > th + 1.0) {
+            dt *= 2.0;
+        }
         s.last_frame = t;
         (s.w, s.vw) = spring(s.w, s.vw, tw, dt);
         (s.h, s.vh) = spring(s.h, s.vh, th, dt);
@@ -574,9 +924,13 @@ unsafe fn step(fs: bool) -> bool {
             Size::Nub => NUB_ALPHA,
             _ => 1.0,
         };
-        s.alpha += (ta - s.alpha) * 0.3;
-        if (s.alpha - ta).abs() < 0.01 {
-            s.alpha = ta;
+        if fs {
+            s.alpha = 0.0; // hide immediately over fullscreen apps/videos/games
+        } else {
+            s.alpha += (ta - s.alpha) * 0.3;
+            if (s.alpha - ta).abs() < 0.01 {
+                s.alpha = ta;
+            }
         }
         if playing {
             s.phase += dt;
@@ -585,11 +939,12 @@ unsafe fn step(fs: bool) -> bool {
         if settled {
             (s.w, s.h, s.vw, s.vh) = (tw, th, 0.0, 0.0);
         }
-        // the equalizer moves in the clock pill while music plays; an open island is drawn while the pointer is on it anyway
-        let animating = !settled || (wide && size == Size::Compact && s.alpha > 0.0);
+        // the equalizer moves in the clock pill while music plays; desktop chevron burst runs smoothly for DESK_ANIM_MS
+        let graph_anim = crate::graph_edge::island_active() && crate::graph_search::warp_amp() > 0.01 && s.alpha > 0.0 && size != Size::Hidden && size != Size::Nub;
+        let animating = !settled || desk_animating || graph_anim || (wide && size == Size::Compact && s.alpha > 0.0);
         // at rest the clock and the countdown are drawn once a second; the line never changes (drawn again now and
         // then all the same: the colours or the screen's scale may have)
-        let every = if matches!(size, Size::Nub | Size::Hidden) { 10_000 } else { 1000 };
+        let every = if graph_anim { 33 } else if matches!(size, Size::Nub | Size::Hidden) { 10_000 } else { 1000 };
         let draw = animating || s.dirty || s.hover || t.saturating_sub(s.last_draw) >= every;
         if draw {
             s.last_draw = t;
@@ -597,7 +952,15 @@ unsafe fn step(fs: bool) -> bool {
         }
         (s.hwnd, animating, draw)
     });
-    let alpha = ST.with_borrow(|s| s.alpha);
+    let (alpha, cur_w, cur_h) = ST.with_borrow(|s| (s.alpha, s.w, s.h));
+    publish_island_lens(hwnd, cur_h, cur_w, fs, alpha);
+    if crate::island_morph::is_running() || crate::fly::quick_detached() {
+        if ST.with_borrow(|s| s.shown) {
+            ShowWindow(hwnd, SW_HIDE);
+            ST.with_borrow_mut(|s| s.shown = false);
+        }
+        return false;
+    }
     if alpha <= 0.0 {
         if ST.with_borrow(|s| s.shown) {
             ShowWindow(hwnd, SW_HIDE);
@@ -606,7 +969,7 @@ unsafe fn step(fs: bool) -> bool {
         return moving;
     }
     if draw {
-        render(hwnd, m.as_ref());
+        render(hwnd, m.as_ref(), moving);
     }
     moving
 }
@@ -617,51 +980,276 @@ fn next_reminder() -> Option<String> {
     crate::rem::on_day((n.0, n.1, n.2)).into_iter().filter(|r| r.at > n).min_by_key(|r| r.at).map(|r| format!("{:02}:{:02} {}", r.at.3, r.at.4, r.text))
 }
 
-/// Draws the island into a 32-bit top-down DIB and hands it to the layered window.
-unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
+/// Outward halftone dissolve halo padding `(pad_x, pad_top, pad_bot)` in physical px.
+fn dissolve_pad(lh: f32) -> (i32, i32, i32) {
+    if crate::graph_edge::island_active() && lh >= 12.0 {
+        let (px, pt, pb) = crate::graph_edge::island_pad_logical(notch());
+        return (sc(px), sc(pt), sc(pb));
+    }
+    if !crate::screentone::dissolve_active_for_island() || lh < 12.0 {
+        return (0, 0, 0);
+    }
+    let p = sc(crate::screentone::dissolve_skirt_px(crate::opt(Opt::ScreentoneOpacity)));
+    (p, if notch() { 0 } else { p }, p)
+}
+
+struct IslSurface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: *mut std::ffi::c_void,
+    bits: *mut u32,
+    w: i32,
+    h: i32,
+    mask: Vec<u8>,
+}
+
+thread_local! {
+    static ISL_SURF: RefCell<Option<IslSurface>> = const { RefCell::new(None) };
+}
+
+/// Draws the island into a cached 32-bit top-down DIB and hands it to the layered window.
+unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>, animating: bool) {
+    // Ensure legacy SWCA blur and SetWindowRgn clipping are cleared once so UpdateLayeredWindow
+    // owns the full anti-aliased silhouette (rounded corners + organic concave notch ears).
+    if !ST.with_borrow_mut(|s| std::mem::replace(&mut s.blur_cleared, true)) {
+        SetWindowRgn(hwnd, null_mut(), 0);
+        i18n::style::set_blur_mode(hwnd, 0, 0, 0);
+    }
     let (lw, lh, alpha, phase, hot, timer_end) = ST.with_borrow(|s| (s.w, s.h, s.alpha, s.phase, s.hot, s.timer_end));
     let hud = ST.with_borrow(|s| s.hud.as_ref().map(|h| (h.glyph, h.text.clone(), h.level)));
+    let desk_flash = ST.with_borrow(|s| s.desk_flash.as_ref().map(|df| (df.name.clone(), df.dir, now().saturating_sub(df.started))));
     let (w, h) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
-    let sx = crate::barmon::left() + (crate::barmon::width() - w) / 2;
-    let sy = top_y();
+    let graph_isl = crate::graph_edge::island_active() && lh >= 12.0;
+    let ear = if graph_isl { 0 } else { organic_ear(w, h, lh) };
+    let (pad_x, pad_top_skirt, pad_bot) = dissolve_pad(lh);
+    let core_w = w + 2 * ear;
+    let win_w = core_w + 2 * pad_x;
+    let win_h = h + pad_top_skirt + pad_bot;
+    let sx = crate::barmon::left() + ((crate::barmon::width() - win_w) as f32 * x_anchor_pct()).round() as i32;
+    let sy = top_y() - pad_top_skirt;
 
     let screen = GetDC(null_mut());
-    let dc = CreateCompatibleDC(screen);
-    let mut bi: BITMAPINFO = zeroed();
-    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..zeroed() };
-    let mut bits: *mut std::ffi::c_void = null_mut();
-    let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if bmp.is_null() || bits.is_null() {
-        DeleteDC(dc);
+    if screen.is_null() {
+        return;
+    }
+    let ok = ISL_SURF.with_borrow_mut(|slot| {
+        let need_new = slot.as_ref().is_none_or(|sf| sf.w != win_w || sf.h != win_h || sf.dc.is_null() || sf.bmp.is_null());
+        if need_new {
+            if let Some(old_sf) = slot.take() {
+                if !old_sf.dc.is_null() {
+                    SelectObject(old_sf.dc, old_sf.old);
+                    DeleteDC(old_sf.dc);
+                }
+                if !old_sf.bmp.is_null() {
+                    DeleteObject(old_sf.bmp);
+                }
+            }
+            let dc = CreateCompatibleDC(screen);
+            let mut bi: BITMAPINFO = zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: win_w, biHeight: -win_h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..zeroed() };
+            let mut bits: *mut std::ffi::c_void = null_mut();
+            let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if dc.is_null() || bmp.is_null() || bits.is_null() {
+                if !bmp.is_null() { DeleteObject(bmp); }
+                if !dc.is_null() { DeleteDC(dc); }
+                return false;
+            }
+            let old = SelectObject(dc, bmp);
+            *slot = Some(IslSurface {
+                dc,
+                bmp,
+                old,
+                bits: bits as *mut u32,
+                w: win_w,
+                h: win_h,
+                mask: vec![0u8; (win_w * win_h) as usize],
+            });
+        }
+        true
+    });
+    if !ok {
         ReleaseDC(null_mut(), screen);
         return;
     }
-    let old = SelectObject(dc, bmp);
-    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+    let (dc, bits_ptr, mut mask) = ISL_SURF.with_borrow_mut(|slot| {
+        let sf = slot.as_mut().unwrap();
+        let m = std::mem::take(&mut sf.mask);
+        (sf.dc, sf.bits, m)
+    });
+    let n_px = (win_w * win_h) as usize;
+    let px = std::slice::from_raw_parts_mut(bits_ptr, n_px);
+    if mask.len() != n_px {
+        mask.resize(n_px, 0);
+    }
 
-    // 1. the mask: the pill (or the notch, its top corners square under the screen edge) in white, anti-aliased
-    px.fill(0);
-    let radius = (h as f32).min(sc(if notch() { 40 } else { 52 }) as f32); // corner diameter: a capsule while small, soft corners when open
-    pill_mask(dc, w, h, radius, notch());
-    let mask: Vec<u8> = px.iter().map(|p| (p >> 8 & 0xFF) as u8).collect(); // green channel = coverage
-
-    // 2. the content: black in the macOS style (the island is, whatever the dock's glass), else the bar's colours
+    // 1. the mask: organic Graph liquid-ink silhouette, concave sticky notch, plain notch, or floating pill
+    //    shifted inside any outward dissolve apron so the core stays 100% solid & unclipped!
     let p = pal();
     let (bg, line, white, dim, accent) = if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), rgb(152, 152, 160), p.accent) } else { (p.bg, p.line, p.text, p.dim, p.accent) };
-    // the line at rest is a neutral grey, seen on a light and on a dark screen alike; it turns into the pill as it grows
-    let grown = ((lh - NUB.1) / (COMPACT.1 - NUB.1)).clamp(0.0, 1.0);
-    let (bg, line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));
+    let grown = if crate::opt(Opt::IslandFlat) != 0 { 1.0 } else { ((lh - NUB.1) / (COMPACT.1 - NUB.1)).clamp(0.0, 1.0) };
+    let (bg, base_line) = (mix(mix(bg, white, 0.5), bg, grown), mix(mix(bg, white, 0.5), line, grown));
+    let island_dissolve = !graph_isl && crate::screentone::dissolve_active_for_island() && lh >= 12.0;
+    let (line, border_px) = if island_dissolve || graph_isl {
+        (bg, 0.0) // let organic ink / halftone dissolve evaporate outward cleanly with zero wireframe box!
+    } else {
+        match crate::opt(Opt::IslandBorder) {
+            1 => (bg, 0.0),                         // borderless flat island
+            2 => (accent, sc(1).max(1) as f32),     // accent border
+            3 => (mix(bg, white, 0.14), sc(1).max(1) as f32), // subtle rim
+            _ => (base_line, sc(1).max(1) as f32),
+        }
+    };
     let wash = |k: f32| mix(bg, white, k);
     let dib = |c: u32| (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255); // COLORREF -> DIB pixel
-    px.fill(dib(line));
-    let inset = sc(1).max(1) as f32;
-    let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
-    gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(1.0), notch(), 0xFF00_0000 | dib(bg));
+    let bg_dib = dib(bg);
+    let custom_op = crate::opt(Opt::IslandOpacity);
+    let island_acrylic = crate::opt(Opt::IslandAcrylic);
+    let use_sw_acrylic = !graph_isl && matches!(island_acrylic, 1 | 2) && lh >= 16.0;
+    let radius = island_radius_px(h); // configurable corner diameter
+    let mut inner_border_mask: Option<Vec<u8>> = None;
+
+    if graph_isl {
+        let time_s = (now() as f32 / 1000.0) * crate::graph_search::anim_speed();
+        let dpr = crate::SCALE.get().max(1.0);
+        crate::graph_edge::paint_island_graph_bg(
+            px,
+            &mut mask,
+            win_w.max(1) as usize,
+            win_h.max(1) as usize,
+            pad_x as f32,
+            pad_top_skirt as f32,
+            pad_bot as f32,
+            core_w as f32,
+            h as f32,
+            notch(),
+            time_s,
+            dpr,
+            p.bg,
+            p.text,
+            p.accent,
+            style().light() && !crate::mac(),
+        );
+    } else {
+        px.fill(0);
+        if pad_x > 0 || pad_top_skirt > 0 {
+            windows_sys::Win32::Graphics::Gdi::SetWindowOrgEx(dc, -pad_x, -pad_top_skirt, null_mut());
+        }
+        if ear > 0 {
+            gp_organic_notch(dc, core_w as f32, h as f32, radius, ear as f32, 0xFFFF_FFFF);
+        } else {
+            pill_mask(dc, w, h, radius, notch());
+        }
+        if pad_x > 0 || pad_top_skirt > 0 {
+            windows_sys::Win32::Graphics::Gdi::SetWindowOrgEx(dc, 0, 0, null_mut());
+        }
+        for (dst, &src_p) in mask.iter_mut().zip(px.iter()) {
+            *dst = (src_p >> 8 & 0xFF) as u8;
+        }
+    }
+
+    if graph_isl {
+        // Organic matte ink core & halftone dissolve already painted into `px` + `mask` above.
+    } else if use_sw_acrylic {
+        let ta = crate::acrylic::island_tint_alpha(island_acrylic, custom_op);
+        let backdrop = crate::acrylic::island_backdrop(
+            hwnd,
+            sx,
+            sy,
+            win_w,
+            win_h,
+            island_acrylic,
+            bg,
+            ta,
+            animating,
+            crate::barmon::left(),
+            crate::barmon::left() + crate::barmon::width(),
+        );
+        if border_px > 0.0 {
+            px.fill(0);
+            let inset = border_px;
+            if ear > 0 {
+                gp_organic_notch(dc, win_w as f32, h as f32 - inset, (radius - 2.0 * inset).max(0.5), (ear as f32 + inset).min(win_w as f32 * 0.25), 0xFFFF_FFFF);
+            } else {
+                let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
+                gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(0.5), notch(), 0xFFFF_FFFF);
+            }
+            let im: Vec<u8> = px.iter().map(|p| (p >> 8 & 0xFF) as u8).collect();
+            crate::acrylic::blend_with_border(px, &backdrop, &im, dib(line));
+            inner_border_mask = Some(im);
+        } else {
+            px.copy_from_slice(&backdrop);
+        }
+    } else if ear > 0 {
+        if border_px > 0.0 {
+            if !graph_isl && crate::screentone::active_for_island() && !island_dissolve && lh >= 12.0 {
+                px.fill(0);
+                let inset = border_px;
+                gp_organic_notch(dc, win_w as f32, h as f32 - inset, (radius - 2.0 * inset).max(0.5), (ear as f32 + inset).min(win_w as f32 * 0.25), 0xFFFF_FFFF);
+                let im: Vec<u8> = px.iter().map(|p| (p >> 8 & 0xFF) as u8).collect();
+                crate::acrylic::blend_with_border(px, &vec![bg_dib; px.len()], &im, dib(line));
+                inner_border_mask = Some(im);
+            } else {
+                px.fill(dib(line));
+                let inset = border_px;
+                gp_organic_notch(dc, win_w as f32, h as f32 - inset, (radius - 2.0 * inset).max(0.5), (ear as f32 + inset).min(win_w as f32 * 0.25), 0xFF00_0000 | bg_dib);
+            }
+        } else {
+            px.fill(bg_dib);
+        }
+    } else if border_px > 0.0 {
+        if !graph_isl && crate::screentone::active_for_island() && !island_dissolve && lh >= 12.0 {
+            px.fill(0);
+            let inset = border_px;
+            let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
+            gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(0.5), notch(), 0xFFFF_FFFF);
+            let im: Vec<u8> = px.iter().map(|p| (p >> 8 & 0xFF) as u8).collect();
+            crate::acrylic::blend_with_border(px, &vec![bg_dib; px.len()], &im, dib(line));
+            inner_border_mask = Some(im);
+        } else {
+            px.fill(dib(line));
+            let inset = border_px;
+            let (iy, ih) = if notch() { (0.0, h as f32 - inset) } else { (inset, h as f32 - 2.0 * inset) };
+            gp_rounded(dc, inset, iy, w as f32 - 2.0 * inset, ih, (radius - 2.0 * inset).max(0.5), notch(), 0xFF00_0000 | bg_dib);
+        }
+    } else {
+        px.fill(bg_dib);
+    }
+    if !graph_isl && crate::screentone::active_for_island() && !island_dissolve && lh >= 12.0 {
+        let dot_c = crate::screentone::theme_dot_color(bg, white, style().light() && !crate::mac());
+        let cell = crate::screentone::cell_px_logical(crate::opt(Opt::ScreentoneScale)) * crate::SCALE.get();
+        crate::screentone::apply_dib(
+            px,
+            win_w.max(1) as usize,
+            h.max(1) as usize,
+            crate::opt(Opt::ScreentoneMode),
+            cell,
+            crate::screentone::opacity(crate::opt(Opt::ScreentoneOpacity)),
+            crate::opt(Opt::ScreentoneTint),
+            dot_c,
+            accent,
+            inner_border_mask.as_deref(),
+        );
+    }
+    if ear + pad_x > 0 || pad_top_skirt > 0 {
+        windows_sys::Win32::Graphics::Gdi::SetWindowOrgEx(dc, -(ear + pad_x), -pad_top_skirt, null_mut());
+    }
     SetBkMode(dc, TRANSPARENT as i32);
     let fonts = island_fonts();
     let top_pad = if notch() { sc(NOTCH_EXTRA as i32) } else { 0 };
     let mid = top_pad + (h - top_pad) / 2;
-    let (time, _) = clock_texts();
+    let (raw_time, _) = clock_texts();
+    let time = if crate::opt(Opt::IslandShowSecs) == 0 {
+        let parts: Vec<&str> = raw_time.split(':').collect();
+        if parts.len() == 3 {
+            // Preserve AM/PM suffix if present
+            let tail = parts[2].split_once(' ').map(|(_, s)| format!(" {s}")).unwrap_or_default();
+            format!("{}:{}{}", parts[0], parts[1], tail)
+        } else {
+            raw_time
+        }
+    } else {
+        raw_time
+    };
     let timer = timer_end != 0;
     let left_ms = timer_end.saturating_sub(now()) as i64 + 999;
     if lh > (COMPACT.1 + EXPANDED_IDLE.1) / 2.0 {
@@ -700,7 +1288,7 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
                 // nothing playing: a big clock beside the buttons
                 let end = btns.iter().filter(|(_, b)| *b != Btn::Date).map(|(r, _)| r.left).min().unwrap_or(w) - sc(6);
                 SelectObject(dc, fonts.big);
-                text(dc, &time, RECT { left: sc(16), top: y(8), right: end, bottom: y(42) }, white, DT_LEFT);
+                draw_styled_clock(dc, &time, RECT { left: sc(16), top: y(8), right: end, bottom: y(42) }, white, accent, dim, DT_LEFT, &fonts, true);
                 // under them: the date and today's next reminder, the battery at the right
                 let cy = h - sc(19);
                 SelectObject(dc, fonts.small);
@@ -708,20 +1296,26 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
                     Some(l) => text(dc, &l, RECT { left: sc(17), top: cy - sc(10), right: w - sc(16), bottom: cy + sc(10) }, dim, DT_LEFT),
                     None => {
                         let (pct, ac) = BAT.get();
-                        let line2 = match next_reminder() {
-                            Some(r) => format!("{}   {r}", long_date()),
-                            None => long_date(),
-                        };
-                        let right = w - sc(if pct >= 0 { 92 } else { 16 });
-                        DATE_W.set(text_size(dc, fonts.small, &line2).0.min(right - sc(17)));
-                        // the date opens the month: under the pointer it lights up like a button
-                        let date_hot = hot == Some(Btn::Date);
-                        if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Date).filter(|_| date_hot && has_controls(h)) {
-                            round_fill(dc, *r, wash(0.16), (r.bottom - r.top) as f32);
+                        let show_date = crate::opt(Opt::IslandNoDate) == 0;
+                        let show_bat = pct >= 0 && crate::opt(Opt::IslandNoBat) == 0;
+                        if show_date {
+                            let line2 = match next_reminder() {
+                                Some(r) => format!("{}   {r}", long_date()),
+                                None => long_date(),
+                            };
+                            let right = w - sc(if show_bat { 92 } else { 16 });
+                            DATE_W.set(text_size(dc, fonts.small, &line2).0.min(right - sc(17)));
+                            // the date opens the month: under the pointer it lights up like a button
+                            let date_hot = hot == Some(Btn::Date);
+                            if let Some((r, _)) = btns.iter().find(|(_, b)| *b == Btn::Date).filter(|_| date_hot && has_controls(h)) {
+                                round_fill(dc, *r, wash(0.16), (r.bottom - r.top) as f32);
+                            }
+                            text(dc, &line2, RECT { left: sc(17), top: cy - sc(10), right, bottom: cy + sc(10) }, if date_hot { white } else { dim }, DT_LEFT);
+                        } else {
+                            DATE_W.set(0);
                         }
-                        text(dc, &line2, RECT { left: sc(17), top: cy - sc(10), right, bottom: cy + sc(10) }, if date_hot { white } else { dim }, DT_LEFT);
-                        if pct >= 0 {
-                            let bat_c = if ac { rgb(48, 209, 88) } else if pct <= 15 { rgb(255, 69, 58) } else { dim };
+                        if show_bat {
+                            let bat_c = crate::battery_icon_color(pct, ac);
                             battery(dc, RECT { left: w - sc(100), top: cy - sc(10), right: w - sc(16), bottom: cy + sc(10) }, pct, ac, bat_c, dim, &fonts);
                         }
                     }
@@ -791,6 +1385,16 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
                 SelectObject(dc, fonts.semi);
                 text(dc, &line1, RECT { left: sc(38), top: top_pad, right: w - sc(14), bottom: h }, white, DT_LEFT);
             }
+        } else if let Some((desk_name, dir, elapsed_ms)) = desk_flash {
+            // 1. Full-island kinetic chevron overlay sweeping edge-to-edge behind the text (clipped cleanly by mask).
+            let ch_mid_y = top_pad + (h - top_pad) / 2;
+            draw_desk_chevrons(dc, -ear, w + ear, 0, h, ch_mid_y, dir, elapsed_ms, accent, white);
+            // 2. Clock on the left (primary) and desktop name on the right (secondary/dim) floating above the overlay.
+            draw_styled_clock(dc, &time, RECT { left: sc(18), top: top_pad, right: sc(96), bottom: h }, white, accent, dim, DT_LEFT, &fonts, false);
+            SelectObject(dc, fonts.title);
+            let dw = text_size(dc, fonts.title, &desk_name).0.min((w - sc(116)).max(0)).max(0);
+            let dr = RECT { left: w - sc(18) - dw, top: top_pad, right: w - sc(18), bottom: h };
+            text(dc, &desk_name, dr, mix(dim, white, 0.35), DT_RIGHT);
         } else if timer {
             SelectObject(dc, fonts.glyph);
             text(dc, G_TIMER, RECT { left: sc(8), top: top_pad, right: sc(32), bottom: h }, accent, DT_CENTER);
@@ -803,36 +1407,65 @@ unsafe fn render(hwnd: HWND, m: Option<&crate::quick::Media>) {
             text(dc, &m.title, RECT { left: sc(38), top: top_pad, right: w - sc(12), bottom: h }, white, DT_LEFT);
         } else if stats() && lw > (COMPACT.0 + COMPACT_STATS.0) / 2.0 {
             // the clock, then the processor, the memory and the network
-            SelectObject(dc, fonts.semi);
-            text(dc, &time, RECT { left: sc(14), top: top_pad, right: sc(70), bottom: h }, white, DT_LEFT);
+            draw_styled_clock(dc, &time, RECT { left: sc(14), top: top_pad, right: sc(86), bottom: h }, white, accent, dim, DT_LEFT, &fonts, false);
             SelectObject(dc, fonts.small);
-            text(dc, &crate::widgets::island_stats(), RECT { left: sc(70), top: top_pad, right: w - sc(14), bottom: h }, dim, DT_RIGHT);
+            text(dc, &crate::widgets::island_stats(), RECT { left: sc(86), top: top_pad, right: w - sc(14), bottom: h }, dim, DT_RIGHT);
         } else {
-            SelectObject(dc, fonts.semi);
-            text(dc, &time, RECT { left: 0, top: top_pad, right: w, bottom: h }, white, DT_CENTER);
+            draw_styled_clock(dc, &time, RECT { left: 0, top: top_pad, right: w, bottom: h }, white, accent, dim, DT_CENTER, &fonts, false);
         }
+    }
+    if ear + pad_x > 0 || pad_top_skirt > 0 {
+        windows_sys::Win32::Graphics::Gdi::SetWindowOrgEx(dc, 0, 0, null_mut());
     }
 
     // 3. coverage -> premultiplied alpha; GDI left alpha 0 everywhere, so it is set from the mask alone
-    // the bar's transparency too; not in the macOS style, whose island is solid whatever the dock is made of
-    let see = if crate::mac() { 100 } else { i18n::style::bar_opacity().max(40) }; // a see-through bar must not make the island vanish
-    let a_all = (alpha.clamp(0.0, 1.0) * 255.0 * see as f32 / 100.0) as u32;
+    if island_dissolve {
+        let cell = crate::screentone::cell_px_logical(crate::opt(Opt::ScreentoneScale)) * crate::SCALE.get();
+        crate::screentone::apply_island_skirt_dissolve(
+            &mut mask,
+            px,
+            win_w.max(1) as usize,
+            win_h.max(1) as usize,
+            pad_x.max(pad_bot).max(1) as f32,
+            cell,
+            crate::opt(Opt::ScreentoneTint),
+            accent,
+            notch(),
+        );
+    }
+    let see = if (1..=100).contains(&custom_op) {
+        custom_op
+    } else if crate::mac() {
+        100
+    } else {
+        i18n::style::bar_opacity().max(40) as u32 // a see-through bar must not make the island vanish
+    };
+    let a_fg = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
+    let a_all = if graph_isl {
+        let g_op = crate::graph_search::blob_opacity();
+        (alpha.clamp(0.0, 1.0) * 255.0 * g_op) as u32
+    } else {
+        (alpha.clamp(0.0, 1.0) * 255.0 * see as f32 / 100.0) as u32
+    };
+    let a_base = if use_sw_acrylic { a_fg } else { a_all };
     for (p, &c) in px.iter_mut().zip(mask.iter()) {
-        let a = c as u32 * a_all / 255;
+        let a = c as u32 * a_base / 255;
         let (r, g, b) = ((*p >> 16 & 255) * a / 255, (*p >> 8 & 255) * a / 255, (*p & 255) * a / 255);
         *p = a << 24 | r << 16 | g << 8 | b;
     }
 
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    let (dst, size, src) = (POINT { x: sx, y: sy }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
+    let (dst, size, src) = (POINT { x: sx, y: sy }, SIZE { cx: win_w, cy: win_h }, POINT { x: 0, y: 0 });
     UpdateLayeredWindow(hwnd, screen, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA);
     if !ST.with_borrow(|s| s.shown) {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         ST.with_borrow_mut(|s| s.shown = true);
     }
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    ISL_SURF.with_borrow_mut(|slot| {
+        if let Some(sf) = slot.as_mut() {
+            sf.mask = mask;
+        }
+    });
     ReleaseDC(null_mut(), screen);
 }
 
@@ -854,6 +1487,258 @@ unsafe fn long_date() -> String {
 }
 
 /// Four bars that bounce out of step, centred on `mid`, starting at `x`.
+/// Computes progressive chevron animation state from elapsed time (`0..=DESK_ANIM_MS`):
+/// returns `(slide_01, trail_alphas[3], head_alpha)` with a gentle short-distance glide and a
+/// smooth fade-in from transparent → peak → fade-out back to transparent.
+pub(crate) fn desk_chevron_state(elapsed_ms: u64, anim_ms: u64) -> (f32, [f32; 3], f32) {
+    let p = (elapsed_ms as f32 / anim_ms.max(1) as f32).clamp(0.0, 1.0);
+    let smooth = |a: f32, b: f32, x: f32| -> f32 {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // Gentle smooth ease so short travel looks silky even at lower FPS.
+    let slide = smooth(0.0, 1.0, p);
+    // Global transparent → visible → transparent envelope to prevent abrupt popping/flicker.
+    let env_in = smooth(0.0, 0.24, p);
+    let env_out = if p >= 1.0 { 0.0 } else { 1.0 - smooth(0.58, 1.0, p) };
+    let env = env_in * env_out;
+
+    // Progressive ribbon reveal matching the 4-stage reference graphic: head -> +1 -> +2 -> +3 trailing chevrons.
+    let reveal = |start: f32, span: f32, peak: f32| -> f32 {
+        smooth(start, start + span, p) * peak * env
+    };
+    let trails = [
+        reveal(0.08, 0.14, 0.88), // closest trailing chevron
+        reveal(0.18, 0.15, 0.64), // middle trailing chevron
+        reveal(0.28, 0.16, 0.42), // farthest trailing chevron
+    ];
+    let head = if p >= 1.0 { 0.0 } else { env.max(0.0) };
+    (slide, trails, head)
+}
+
+/// Draws huge anti-aliased GDI+ stacked kinetic chevron arrows as a full-island background overlay,
+/// sweeping edge-to-edge across `[left..right]` and spanning the full height `y_top..y_bot`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_desk_chevrons(dc: HDC, left: i32, right: i32, y_top: i32, y_bot: i32, cy: i32, dir: i8, elapsed_ms: u64, accent: u32, primary: u32) {
+    use windows_sys::Win32::Graphics::GdiPlus::{GdipAddPathLine, GdipFillRectangle};
+    if right <= left + 8 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+
+    let (slide, trails, head_a) = desk_chevron_state(elapsed_ms, DESK_ANIM_MS);
+    let d = if dir < 0 { -1.0_f32 } else { 1.0_f32 };
+    let full_h = (y_bot - y_top).max(12) as f32;
+    let span_w = (right - left) as f32;
+    // Tall enough to fill the entire island (clipped smoothly by the pill / organic notch alpha mask).
+    let hh = full_h * 0.68;
+    let tip = full_h * 0.56;
+    let head_w = full_h * 0.78;
+    let tail_w = (full_h * 0.30).max(5.0);
+    let gap = (full_h * 0.22).max(4.0);
+    let step = tail_w + gap;
+
+    // Short centered glide: enters from transparent, builds smoothly, and fades back out to transparent.
+    let center_x = (left + right) as f32 * 0.5;
+    let travel = span_w * 0.40;
+    let head_back = center_x + d * ((slide - 0.5) * travel) - d * (head_w * 0.3);
+
+    // Translucent overlay alpha so the clock and desktop name stay razor-sharp on top.
+    let overlay_scale = 0.40_f32;
+    let to_argb = |col: u32, a: f32| -> u32 {
+        let aa = (a.clamp(0.0, 1.0) * overlay_scale * 255.0).round() as u32;
+        let r = col & 255;
+        let gg = (col >> 8) & 255;
+        let b = (col >> 16) & 255;
+        (aa << 24) | (r << 16) | (gg << 8) | b
+    };
+
+    let draw_ribbon = |x_back: f32, thick: f32, argb: u32| {
+        if (argb >> 24) == 0 {
+            return;
+        }
+        let mut path: *mut GpPath = null_mut();
+        GdipCreatePath(FillModeAlternate, &mut path);
+        let yt = cy as f32 - hh;
+        let yb = cy as f32 + hh;
+        let ym = cy as f32;
+        let p0x = x_back;
+        let p1x = x_back + d * thick;
+        let p2x = x_back + d * (thick + tip);
+        let p3x = x_back + d * thick;
+        let p4x = x_back;
+        let p5x = x_back + d * tip;
+        GdipAddPathLine(path, p0x, yt, p1x, yt);
+        GdipAddPathLine(path, p1x, yt, p2x, ym);
+        GdipAddPathLine(path, p2x, ym, p3x, yb);
+        GdipAddPathLine(path, p3x, yb, p4x, yb);
+        GdipAddPathLine(path, p4x, yb, p5x, ym);
+        GdipClosePathFigure(path);
+        let mut br: *mut GpSolidFill = null_mut();
+        GdipCreateSolidFill(argb, &mut br);
+        GdipFillPath(g, br as *mut GpBrush, path);
+        GdipDeleteBrush(br as *mut GpBrush);
+        GdipDeletePath(path);
+    };
+
+    // Draw selected desktop-swap overlay style (synced with cyber-bg via topbar-island-swap-style.txt).
+    let anim_style = crate::opt(Opt::IslandSwapStyle);
+    let p_norm = (elapsed_ms as f32 / DESK_ANIM_MS.max(1) as f32).clamp(0.0, 1.0);
+    let env_io = {
+        let sm = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        sm(0.0, 0.24, p_norm) * if p_norm >= 1.0 { 0.0 } else { 1.0 - sm(0.58, 1.0, p_norm) }
+    };
+    let head_col = mix(accent, primary, 0.12);
+    match anim_style {
+        1 => {
+            // 1: Organic Liquid Wave — viscous curved wave crest + trailing droplet
+            let cx_w = left as f32 + span_w * (0.18 + 0.64 * if d > 0.0 { slide } else { 1.0 - slide });
+            let bw = (span_w * 0.24).max(28.0);
+            let mut path: *mut GpPath = null_mut();
+            GdipCreatePath(FillModeAlternate, &mut path);
+            let steps = 12usize;
+            for s in 0..=steps {
+                let u = s as f32 / steps as f32;
+                let un = (s + 1).min(steps) as f32 / steps as f32;
+                let y = y_top as f32 + u * full_h;
+                let yn = y_top as f32 + un * full_h;
+                let w1 = (u * 5.2 + p_norm * 6.5 * d).sin() * (full_h * 0.22);
+                let w2 = (un * 5.2 + p_norm * 6.5 * d).sin() * (full_h * 0.22);
+                GdipAddPathLine(path, cx_w + w1 - bw * 0.5, y, cx_w + w2 - bw * 0.5, yn);
+            }
+            for s in (0..=steps).rev() {
+                let u = s as f32 / steps as f32;
+                let un = s.saturating_sub(1) as f32 / steps as f32;
+                let y = y_top as f32 + u * full_h;
+                let yn = y_top as f32 + un * full_h;
+                let w1 = (u * 5.2 + p_norm * 6.5 * d).sin() * (full_h * 0.22);
+                let w2 = (un * 5.2 + p_norm * 6.5 * d).sin() * (full_h * 0.22);
+                GdipAddPathLine(path, cx_w + w1 + bw * 0.5, y, cx_w + w2 + bw * 0.5, yn);
+            }
+            GdipClosePathFigure(path);
+            let mut br: *mut GpSolidFill = null_mut();
+            GdipCreateSolidFill(to_argb(head_col, env_io * 1.15), &mut br);
+            GdipFillPath(g, br as *mut GpBrush, path);
+            GdipDeleteBrush(br as *mut GpBrush);
+            GdipDeletePath(path);
+            // Trailing organic droplet lobe
+            let dr = (full_h * 0.30).max(6.0);
+            let dx_l = cx_w - d * (bw * 0.72);
+            let dy_l = cy as f32 + (p_norm * 7.0).sin() * full_h * 0.14;
+            let mut br2: *mut GpSolidFill = null_mut();
+            GdipCreateSolidFill(to_argb(accent, env_io * 0.85), &mut br2);
+            GdipFillEllipse(g, br2 as *mut GpBrush, dx_l - dr, dy_l - dr, dr * 2.0, dr * 2.0);
+            GdipDeleteBrush(br2 as *mut GpBrush);
+        }
+        2 => {
+            // 2: Dense Screentone Wave — rolling crest of crisp Ben-Day halftone dots
+            let cx_w = left as f32 + span_w * (0.14 + 0.72 * if d > 0.0 { slide } else { 1.0 - slide });
+            let bw = (span_w * 0.36).max(36.0);
+            let cell = (full_h * 0.19).clamp(6.0, 11.0);
+            let mut py = y_top as f32 + cell * 0.4;
+            let mut row_i = 0usize;
+            while py < y_bot as f32 {
+                let x_off = if row_i % 2 == 1 { cell * 0.5 } else { 0.0 };
+                let mut px_d = (cx_w - bw).max(left as f32) + x_off;
+                let px_end = (cx_w + bw).min(right as f32);
+                while px_d < px_end {
+                    let fall = (1.0 - (px_d - cx_w).abs() / bw.max(1.0)).clamp(0.0, 1.0) * env_io;
+                    let r_dot = cell * 0.56 * fall.sqrt();
+                    if r_dot > 0.6 {
+                        let mut br: *mut GpSolidFill = null_mut();
+                        GdipCreateSolidFill(to_argb(head_col, (fall * 1.45).min(1.0)), &mut br);
+                        GdipFillEllipse(g, br as *mut GpBrush, px_d - r_dot, py - r_dot, r_dot * 2.0, r_dot * 2.0);
+                        GdipDeleteBrush(br as *mut GpBrush);
+                    }
+                    px_d += cell;
+                }
+                py += cell * 0.85;
+                row_i += 1;
+            }
+        }
+        3 => {
+            // 3: Glitch Scan / Slice Wipe — stepped horizontal slice bars + crisp scanline
+            let cx_w = left as f32 + span_w * (0.16 + 0.68 * if d > 0.0 { slide } else { 1.0 - slide });
+            let strips = 6usize;
+            let sh = full_h / strips as f32;
+            for k in 0..strips {
+                let h = (((k as f32 + 1.0) * 17.3 + (p_norm * 5.0).floor() * 5.7).sin() * 43758.5).fract().abs();
+                if h < 0.22 {
+                    continue;
+                }
+                let sw = span_w * (0.08 + 0.22 * h);
+                let ox = (h - 0.5) * span_w * 0.24;
+                let mut br: *mut GpSolidFill = null_mut();
+                GdipCreateSolidFill(to_argb(mix(accent, primary, 0.22 * h), env_io * (0.7 + 0.6 * h)), &mut br);
+                GdipFillRectangle(g, br as *mut GpBrush, cx_w + ox - sw * 0.5, y_top as f32 + k as f32 * sh, sw, sh * 0.86);
+                GdipDeleteBrush(br as *mut GpBrush);
+            }
+            let mut br_l: *mut GpSolidFill = null_mut();
+            GdipCreateSolidFill(to_argb(primary, env_io * 1.15), &mut br_l);
+            GdipFillRectangle(g, br_l as *mut GpBrush, cx_w - 1.5, y_top as f32, 3.0, full_h);
+            GdipDeleteBrush(br_l as *mut GpBrush);
+        }
+        4 => {
+            // 4: Displacement Wave sheen — curved glossy refraction band + trailing ripple arcs
+            let cx_w = left as f32 + span_w * (0.12 + 0.76 * if d > 0.0 { slide } else { 1.0 - slide });
+            for (off_k, w_k, a_k) in [(-0.18f32, 0.14f32, 0.36f32), (0.0, 0.22, 0.92), (0.16, 0.09, 0.44)] {
+                let bx = cx_w + d * span_w * off_k;
+                let bw = (span_w * w_k).max(10.0);
+                let mut path: *mut GpPath = null_mut();
+                GdipCreatePath(FillModeAlternate, &mut path);
+                let steps = 10usize;
+                for s in 0..=steps {
+                    let u = s as f32 / steps as f32;
+                    let un = (s + 1).min(steps) as f32 / steps as f32;
+                    let y = y_top as f32 + u * full_h;
+                    let yn = y_top as f32 + un * full_h;
+                    let b1 = (u * std::f32::consts::PI).sin() * (full_h * 0.36) * d;
+                    let b2 = (un * std::f32::consts::PI).sin() * (full_h * 0.36) * d;
+                    GdipAddPathLine(path, bx + b1 - bw * 0.5, y, bx + b2 - bw * 0.5, yn);
+                }
+                for s in (0..=steps).rev() {
+                    let u = s as f32 / steps as f32;
+                    let un = s.saturating_sub(1) as f32 / steps as f32;
+                    let y = y_top as f32 + u * full_h;
+                    let yn = y_top as f32 + un * full_h;
+                    let b1 = (u * std::f32::consts::PI).sin() * (full_h * 0.36) * d;
+                    let b2 = (un * std::f32::consts::PI).sin() * (full_h * 0.36) * d;
+                    GdipAddPathLine(path, bx + b1 + bw * 0.5, y, bx + b2 + bw * 0.5, yn);
+                }
+                GdipClosePathFigure(path);
+                let mut br: *mut GpSolidFill = null_mut();
+                let c = if off_k == 0.0 { mix(accent, primary, 0.45) } else { head_col };
+                GdipCreateSolidFill(to_argb(c, env_io * a_k), &mut br);
+                GdipFillPath(g, br as *mut GpBrush, path);
+                GdipDeleteBrush(br as *mut GpBrush);
+                GdipDeletePath(path);
+            }
+        }
+        _ => {
+            // 0: Draw trailing ribbons back-to-front so the stacked kinetic trail builds behind the bold lead chevron.
+            for i in (0..3).rev() {
+                let a = trails[i];
+                if a > 0.01 {
+                    let x_b = head_back - d * (step * (i as f32 + 1.0));
+                    let c = mix(accent, primary, 0.08 * (2 - i) as f32);
+                    draw_ribbon(x_b, tail_w, to_argb(c, a));
+                }
+            }
+            draw_ribbon(head_back, head_w, to_argb(head_col, head_a));
+        }
+    }
+
+    GdipDeleteGraphics(g);
+}
+
 unsafe fn equalizer(dc: HDC, x: i32, mid: i32, phase: f32, c: u32) {
     let (bw, gap, maxh) = (sc(3).max(2), sc(2).max(1), sc(14) as f32);
     for i in 0..4 {
@@ -873,6 +1758,81 @@ unsafe fn round_fill(dc: HDC, r: RECT, c: u32, d: f32) {
 /// The pill's shape in white on black: `d` is the corner diameter; a notch keeps square top corners.
 unsafe fn pill_mask(dc: HDC, w: i32, h: i32, d: f32, square_top: bool) {
     gp_rounded(dc, 0.0, 0.0, w as f32, h as f32, d, square_top, 0xFFFF_FFFF);
+}
+
+/// Organic MacBook/iOS-style notch with concave C1-continuous fillet ears blending into the top screen edge.
+unsafe fn gp_organic_notch(dc: HDC, w: f32, h: f32, d: f32, ear: f32, argb: u32) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let e = ear.max(1.0).min(h - 1.0).min(w * 0.25);
+    let iw = (w - 2.0 * e).max(2.0);
+    let r = (d / 2.0).max(0.5).min(h - e).min(iw / 2.0);
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    // Top-left concave fillet: center (0, e), 270 deg (0, 0) -> 360 deg (e, e)
+    GdipAddPathArc(path, -e, 0.0, 2.0 * e, 2.0 * e, 270.0, 90.0);
+    // Left vertical wall -> bottom-left convex arc
+    GdipAddPathArc(path, e, h - 2.0 * r, 2.0 * r, 2.0 * r, 180.0, -90.0);
+    // Bottom edge -> bottom-right convex arc
+    GdipAddPathArc(path, e + iw - 2.0 * r, h - 2.0 * r, 2.0 * r, 2.0 * r, 90.0, -90.0);
+    // Right vertical wall -> top-right concave fillet: center (w, e), 180 deg (e+iw, e) -> 270 deg (w, 0)
+    GdipAddPathArc(path, w - e, 0.0, 2.0 * e, 2.0 * e, 180.0, 90.0);
+    GdipClosePathFigure(path);
+    let mut br: *mut GpSolidFill = null_mut();
+    GdipCreateSolidFill(argb, &mut br);
+    GdipFillPath(g, br as *mut GpBrush, path);
+    GdipDeleteBrush(br as *mut GpBrush);
+    GdipDeletePath(path);
+    GdipDeleteGraphics(g);
+}
+
+/// Draws the island clock using the selected `IslandClockStyle`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_styled_clock(dc: HDC, time: &str, r: RECT, white: u32, accent: u32, dim: u32, align: u32, fonts: &Fonts, big: bool) {
+    let cs = crate::opt(Opt::IslandClockStyle);
+    let base_font = if big { fonts.big } else { fonts.semi };
+    let font = match cs {
+        3 => if big { fonts.big_light } else { fonts.small_light },
+        4 => if big { fonts.big_mono } else { fonts.mono },
+        _ => base_font,
+    };
+    SelectObject(dc, font);
+    match cs {
+        1 | 2 => {
+            if let Some((hh, rest)) = time.split_once(':') {
+                let hw = text_size(dc, font, hh).0;
+                let cw = text_size(dc, font, ":").0;
+                let rw = text_size(dc, font, rest).0;
+                let tot = hw + cw + rw;
+                let x0 = if align & DT_CENTER != 0 { (r.left + r.right - tot) / 2 } else { r.left };
+                let hc = if cs == 2 { accent } else { white };
+                let cc = if cs == 1 { accent } else { dim };
+                text(dc, hh, RECT { left: x0, right: x0 + hw + 2, ..r }, hc, DT_LEFT);
+                text(dc, ":", RECT { left: x0 + hw, right: x0 + hw + cw + 2, ..r }, cc, DT_LEFT);
+                text(dc, rest, RECT { left: x0 + hw + cw, right: r.right, ..r }, white, DT_LEFT);
+                return;
+            }
+        }
+        5 => {
+            let tw = text_size(dc, font, time).0;
+            let dot = sc(if big { 6 } else { 4 }).max(3);
+            let gap = sc(6);
+            let x0 = if align & DT_CENTER != 0 { (r.left + r.right - (tw + gap + dot)) / 2 } else { r.left };
+            let cy = (r.top + r.bottom) / 2;
+            round_fill(dc, RECT { left: x0, top: cy - dot / 2, right: x0 + dot, bottom: cy - dot / 2 + dot }, accent, dot as f32);
+            text(dc, time, RECT { left: x0 + dot + gap, right: r.right, ..r }, white, DT_LEFT);
+            return;
+        }
+        _ => {}
+    }
+    text(dc, time, r, white, align);
 }
 
 unsafe fn gp_rounded(dc: HDC, x: f32, y: f32, w: f32, h: f32, d: f32, square_top: bool, argb: u32) {
@@ -917,7 +1877,11 @@ unsafe fn gp_rounded(dc: HDC, x: f32, y: f32, w: f32, h: f32, d: f32, square_top
 
 struct Fonts {
     big: HFONT,
+    big_light: HFONT,
+    big_mono: HFONT,
     semi: HFONT,
+    small_light: HFONT,
+    mono: HFONT,
     title: HFONT,
     small: HFONT,
     glyph: HFONT,
@@ -925,26 +1889,41 @@ struct Fonts {
 }
 
 thread_local! {
-    static FONTS: RefCell<Option<(Fonts, u32)>> = const { RefCell::new(None) };
+    static FONTS: RefCell<Option<(Fonts, u64)>> = const { RefCell::new(None) };
 }
 
-/// The island's fonts, made again when the scale changes.
+/// The island's fonts, made again when the scale or chosen font changes.
 unsafe fn island_fonts() -> Fonts {
-    let key = SCALE.get().to_bits();
+    let face_str = island_font_face();
+    let key = crate::paint::key_of((SCALE.get().to_bits(), face_str));
     FONTS.with_borrow_mut(|f| {
         if f.as_ref().is_none_or(|(_, k)| *k != key) {
             if let Some((old, _)) = f.take() {
-                for h in [old.big, old.semi, old.title, old.small, old.glyph, old.art] {
+                for h in [old.big, old.big_light, old.big_mono, old.semi, old.small_light, old.mono, old.title, old.small, old.glyph, old.art] {
                     DeleteObject(h);
                 }
             }
-            // always the system sans (Segoe UI Variable / Segoe UI): the island looks modern in every style, colours still follow it
-            let (face, gface) = (wide(winrust_common::style::sans_face()), wide(winrust_common::style::icon_face()));
+            let (face, mface, gface) = (wide(face_str), wide("Cascadia Mono"), wide(winrust_common::style::icon_face()));
             let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-            *f = Some((Fonts { big: font(&face, 24, 600), semi: font(&face, 12, 600), title: font(&face, 13, 600), small: font(&face, 11, 400), glyph: font(&gface, 13, 400), art: font(&gface, 17, 400) }, key));
+            *f = Some((Fonts {
+                big: font(&face, 24, 600),
+                big_light: font(&face, 26, 300),
+                big_mono: font(&mface, 22, 500),
+                semi: font(&face, 12, 600),
+                small_light: font(&face, 13, 300),
+                mono: font(&mface, 12, 500),
+                title: font(&face, 13, 600),
+                small: font(&face, 11, 400),
+                glyph: font(&gface, 13, 400),
+                art: font(&gface, 17, 400),
+            }, key));
         }
         let (x, _) = f.as_ref().unwrap();
-        Fonts { big: x.big, semi: x.semi, title: x.title, small: x.small, glyph: x.glyph, art: x.art }
+        Fonts {
+            big: x.big, big_light: x.big_light, big_mono: x.big_mono,
+            semi: x.semi, small_light: x.small_light, mono: x.mono,
+            title: x.title, small: x.small, glyph: x.glyph, art: x.art,
+        }
     })
 }
 
@@ -953,6 +1932,9 @@ unsafe fn island_fonts() -> Fonts {
 /// the line at rest, or nothing at all, takes a short stretch of the very edge of the screen: the place a pointer
 /// thrown at the top of the screen lands in, and nothing else is there.
 unsafe fn pointer_in(hwnd: HWND, open: bool) -> Option<(i32, i32)> {
+    if crate::island_morph::is_running() || crate::fly::quick_detached() {
+        return None;
+    }
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
     let edge = edge_y();
@@ -965,7 +1947,7 @@ unsafe fn pointer_in(hwnd: HWND, open: bool) -> Option<(i32, i32)> {
         let m = if open { sc(8) } else { 0 };
         return (p.x >= r.left - m && p.x < r.right + m && p.y >= edge && p.y < r.bottom + m).then(|| (p.x - r.left, p.y - r.top));
     }
-    let cx = crate::barmon::left() + crate::barmon::width() / 2;
+    let cx = crate::barmon::left() + ((crate::barmon::width() as f32) * x_anchor_pct()).round() as i32;
     ((p.x - cx).abs() <= sc(28) && p.y >= edge && p.y < edge + sc(3).max(2)).then_some((-1, -1))
 }
 
@@ -988,11 +1970,14 @@ fn next_output() {
 
 /// The button of the open island at this window point.
 unsafe fn button_at(x: i32, y: i32) -> Option<(RECT, Btn)> {
-    let (w, hh, timer) = ST.with_borrow(|s| (sc(s.w as i32), sc(s.h as i32), s.timer_end != 0));
+    let (lw, lh, timer) = ST.with_borrow(|s| (s.w, s.h, s.timer_end != 0));
+    let (w, hh) = (sc(lw as i32), sc(lh as i32));
     if !has_controls(hh) {
         return None;
     }
-    buttons(w, hh, media().is_some(), timer, DATE_W.get()).into_iter().find(|(r, _)| hit(r, x, y))
+    let ear = organic_ear(w, hh, lh);
+    let (pad_x, pad_top_skirt, _) = dissolve_pad(lh);
+    buttons(w, hh, media().is_some(), timer, DATE_W.get()).into_iter().find(|(r, _)| hit(r, x - ear - pad_x, y - pad_top_skirt))
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1046,7 +2031,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     }
                     stays
                 } else {
-                    over.is_some() && !s.block && !pressed && t.saturating_sub(s.enter) >= dwell_ms()
+                    crate::opt(Opt::IslandNoHover) == 0 && over.is_some() && !s.block && !pressed && t.saturating_sub(s.enter) >= dwell_ms()
                 };
                 let c = s.hover != hover || s.hot != hot;
                 (s.hover, s.hot) = (hover, hot);
@@ -1127,6 +2112,31 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             }
             0
         }
+        WM_DESK_SW => {
+            crate::on_desktop_switch();
+            if hud_on() && crate::opt(Opt::IslandNoDeskAnim) == 0 {
+                let dir: i8 = if wp != 0 { 1 } else { -1 };
+                let label = current_desktop().map(|(_, _, n)| n).unwrap_or_default();
+                let t = now();
+                ST.with_borrow_mut(|s| {
+                    s.pending_desk_dir = dir;
+                    if !(s.hover || s.pinned) {
+                        let name = if !label.is_empty() {
+                            label
+                        } else {
+                            s.desk_flash.as_ref().map(|df| df.name.clone()).unwrap_or_default()
+                        };
+                        s.desk_flash = Some(DeskFlash { name, dir, started: t, until: t + DESK_HOLD_MS });
+                        s.dirty = true;
+                    }
+                });
+                crate::fly::close_if_detached();
+                SetTimer(h, TIMER, FRAME_MS, None);
+            } else {
+                crate::fly::close_if_detached();
+            }
+            0
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16 & 0xFFFF) as i16 as i32);
             match button_at(x, y) {
@@ -1162,7 +2172,34 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     GetWindowRect(h, &mut r);
                     crate::fly::toggle_month((r.left + r.right) / 2, top_y() + sc(month_gap()));
                 }
-                None => ST.with_borrow_mut(|s| s.pinned = !s.pinned),
+                None => {
+                    let (lw, lh) = ST.with_borrow(|s| (s.w, s.h));
+                    let (w, hh) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
+                    let ear = organic_ear(w, hh, lh);
+                    let (pad_x, pad_top_skirt, pad_bot) = dissolve_pad(lh);
+                    let mut r: RECT = zeroed();
+                    GetWindowRect(h, &mut r);
+                    let ix = r.left + ear + pad_x;
+                    let iy = r.top + pad_top_skirt;
+                    let iw = (r.right - r.left - 2 * (ear + pad_x)).max(24);
+                    let ih = (r.bottom - r.top - pad_top_skirt - pad_bot).max(16);
+                    let rad_d = island_radius_px(ih);
+                    let p = pal();
+                    let (bg, line, white, accent) = if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), p.accent) } else { (p.bg, p.line, p.text, p.accent) };
+                    let (border_c, border_px) = match crate::opt(Opt::IslandBorder) {
+                        1 => (bg, 0.0),
+                        2 => (accent, sc(1).max(1) as f32),
+                        3 => (mix(bg, white, 0.14), sc(1).max(1) as f32),
+                        _ => (line, sc(1).max(1) as f32),
+                    };
+                    ST.with_borrow_mut(|s| {
+                        (s.hover, s.pinned, s.block, s.alpha, s.shown) = (false, false, true, 0.0, false);
+                        s.hud = None;
+                    });
+                    set_through(h, true);
+                    ShowWindow(h, SW_HIDE);
+                    crate::island_morph::start(ix, iy, iw, ih, rad_d, bg, border_c, border_px, speed());
+                }
             }
             ST.with_borrow_mut(|s| (s.dirty, s.moved) = (true, now())); // a click is the pointer at work, like a move
             SetTimer(h, TIMER, FRAME_MS, None);
@@ -1205,6 +2242,13 @@ unsafe fn retop(h: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_mixed_endian_virtual_desktop_guid() {
+        let bytes: [u8; 16] = [0x07, 0xE6, 0x82, 0xEC, 0x49, 0x78, 0x58, 0x4F, 0xBB, 0x90, 0x46, 0x6B, 0xC4, 0xEE, 0xA0, 0x37];
+        assert_eq!(format_guid(&bytes).as_deref(), Some("{EC82E607-7849-4F58-BB90-466BC4EEA037}"));
+        assert_eq!(format_guid(&bytes[..8]), None);
+    }
 
     #[test]
     fn opens_only_when_asked_and_shows_changes_small() {
@@ -1272,6 +2316,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn desk_chevron_progresses_through_four_stages() {
+        let (s0, t0, h0) = desk_chevron_state(0, 580);
+        let (s1, t1, h1) = desk_chevron_state(90, 580);
+        let (s2, t2, _) = desk_chevron_state(155, 580);
+        let (s3, t3, _) = desk_chevron_state(300, 580);
+        let (s4, t4, h4) = desk_chevron_state(580, 580);
+        assert!(s0 < s1 && s1 < s2 && s2 < s3 && s3 < s4);
+        assert_eq!(t0, [0.0, 0.0, 0.0], "starts completely transparent");
+        assert_eq!(h0, 0.0, "head fades in from transparent");
+        assert!(t1[0] > 0.05 && t1[1] == 0.0 && t1[2] == 0.0, "stage 2 adds first trail");
+        assert!(t2[1] > 0.1 && t2[2] == 0.0, "stage 3 adds second trail");
+        assert!(t3[0] > 0.3 && t3[1] > 0.3 && t3[2] > 0.1, "stage 4 shows all three trails");
+        assert_eq!(t4, [0.0, 0.0, 0.0], "trails fade cleanly to transparent at end");
+        assert_eq!(h4, 0.0, "head fades cleanly to transparent at end");
+        assert!(h1 > 0.4, "head rises smoothly mid-sweep");
     }
 
     #[test]

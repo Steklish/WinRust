@@ -93,28 +93,14 @@ fn index_in(ids: &[u8], cur: &[u8]) -> Option<(usize, usize)> {
     Some((i, ids.len() / 16))
 }
 
-/// Switches to virtual desktop `target` using Win+Ctrl+Left/Right (if `with_win` is false, Win is already held by the user).
-/// shortcut: relies on Windows' own virtual desktop shortcuts being enabled.
-fn switch_desktop(target: usize, with_win: bool) {
+/// Switches to virtual desktop `target` directly via `IVirtualDesktopManagerInternal` (works with or without Explorer).
+fn switch_desktop(target: usize, _with_win: bool) {
     let Some((cur, count)) = desktops() else { return };
     if target == cur || target >= count { return }
     PREV_DESKTOP.store(cur, Relaxed);
-    let key = if target > cur { VK_RIGHT } else { VK_LEFT };
-    let tap = |vk: u16, up: bool| {
-        let mut i: INPUT = unsafe { zeroed() };
-        i.r#type = INPUT_KEYBOARD;
-        i.Anonymous.ki = KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 };
-        i
-    };
-    for _ in 0..cur.abs_diff(target) {
-        if with_win {
-            let seq = [tap(VK_LWIN, false), tap(VK_CONTROL, false), tap(key, false), tap(key, true), tap(VK_CONTROL, true), tap(0xE8, false), tap(0xE8, true), tap(VK_LWIN, true)];
-            unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) };
-        } else {
-            let seq = [tap(VK_CONTROL, false), tap(key, false), tap(key, true), tap(VK_CONTROL, true)];
-            unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) };
-        }
-    }
+    std::thread::spawn(move || {
+        vdesk::switch_to_desktop(target);
+    });
 }
 
 /// The Task View button's right-click menu while Explorer is the shell (#367, #294): one row per virtual desktop (the
@@ -140,11 +126,15 @@ pub(crate) unsafe fn desktops_menu(x: i32) {
     });
 }
 
-/// Moves `by` virtual desktops to the right (left when negative) with Ctrl+Win+arrow, which needs Explorer.
+/// Moves `by` virtual desktops to the right (left when negative) directly via `IVirtualDesktopManagerInternal`
+/// (falls back cleanly even when `explorer.exe` is replaced by `rs-shell`).
 pub(crate) unsafe fn step_desktops(by: isize) {
-    for _ in 0..by.unsigned_abs() {
-        keys(&[VK_CONTROL, VK_LWIN, if by > 0 { VK_RIGHT } else { VK_LEFT }]);
+    if by == 0 {
+        return;
     }
+    std::thread::spawn(move || {
+        vdesk::switch_step(by);
+    });
 }
 
 /// The Windows "Run" box. `rundll32 shell32.dll,#61` cannot do it: ordinal 61 is RunFileDlg(hwnd, icon, dir, title,
@@ -194,17 +184,22 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         } else if down0 && [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().any(|&vk| k.vkCode == vk as u32) {
             island::keys(0);
         }
-        // without explorer nobody handles the volume keys, and Surface's power + volume-up arrives as an injected Win+PrtSc
-        // (the injected events are skipped below, so these two are taken before that check)
-        if !EXPLORER_UP.load(Relaxed) {
+        // without explorer nobody handles the volume keys, and when the Dynamic Island HUD is active we also intercept
+        // volume keys so Windows' old volume OSD does not pop up alongside the island.
+        let island_vol = opt(Opt::Island) != 0 && opt(Opt::IslandQuiet) == 0 && opt(Opt::KeepWinVolOsd) == 0;
+        if !EXPLORER_UP.load(Relaxed) || island_vol {
             let vol = [(VK_VOLUME_UP, 0), (VK_VOLUME_DOWN, 1), (VK_VOLUME_MUTE, 2)].into_iter().find(|&(vk, _)| k.vkCode == vk as u32);
             if let Some((_, v)) = vol {
                 if down0 {
-                    crate::popups::request_vol_osd();
+                    if !island_vol {
+                        crate::popups::request_vol_osd();
+                    }
                     PostMessageW(BAR.load(Relaxed) as HWND, VOLKEY, v, 0);
                 }
                 return 1;
             }
+        }
+        if !EXPLORER_UP.load(Relaxed) {
             if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && !crate::snip::external_capture_running() {
                 if down0 {
                     let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
@@ -320,6 +315,39 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
+            // Win+A: open WinRust's custom Quick Settings instead of Windows' ShellExperienceHost flyout
+            if k.vkCode == b'A' as u32 && opt(Opt::NoWinA) == 0 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                    eat_win();
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_A, 0, 0);
+                }
+                return 1;
+            }
+            // Win+N: open WinRust's custom Calendar / Notifications instead of Windows' flyout
+            if k.vkCode == b'N' as u32 && opt(Opt::NoWinN) == 0 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                    eat_win();
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_N, 0, 0);
+                }
+                return 1;
+            }
+            // Win+Ctrl+Left/Right: switch virtual desktops directly via ImmersiveShell (no Explorer required).
+            if matches!(k.vkCode as u16, VK_LEFT | VK_RIGHT) && (held(VK_LWIN) || held(VK_RWIN)) && held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) && !SWITCHING.load(Relaxed) && !EXPLORER_UP.load(Relaxed) {
+                if down0 {
+                    eat_win();
+                    let delta = if k.vkCode as u16 == VK_RIGHT { 1 } else { -1 };
+                    std::thread::spawn(move || { vdesk::switch_step(delta); });
+                }
+                return 1;
+            }
+            // Win+Tab: open WinRust's Multitasking View when `UseWinTaskView == 0`
+            if k.vkCode == VK_TAB as u32 && opt(Opt::UseWinTaskView) == 0 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                    eat_win();
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_TAB, 0, 0);
+                }
+                return 1;
+            }
             // Win+1..9: the n-th app button of the bar (Windows 11 taskbar behaviour)
             if (0x31..=0x39).contains(&k.vkCode) && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
                 if down0 {
@@ -363,11 +391,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if let Some(act) = match_shell_hook(&sc::cached_table(), cur, k.vkCode) {
                 if !sc::is_modifier_vk(k.vkCode) {
                     let files_default = sc::cached(Action::ShellOpenFiles) == Action::ShellOpenFiles.default();
-                    if owns_shell_hook(act, files_default, file_manager::replacement().is_some()) {
+                    let files_override = act == ShellHook::Files && opt(Opt::FileManagerApp) != 2;
+                    if files_override || owns_shell_hook(act, files_default, file_manager::replacement().is_some()) {
                         if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                             eat_win();
                             match act {
-                                ShellHook::Files => { std::thread::spawn(|| unsafe { open(&wide(winrust_common::THIS_PC)); }); }
+                                ShellHook::Files => { std::thread::spawn(|| unsafe { launch_preferred_file_manager(); }); }
                                 ShellHook::Desktop => { std::thread::spawn(winrust_common::desktop::toggle); }
                                 ShellHook::Settings => { std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); }
                                 ShellHook::Terminal => { std::thread::spawn(|| unsafe { open_terminal(); }); }
@@ -399,9 +428,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     return 1;
                 }
             }
-            // Win+V: clipboard history is Explorer's; without it, ours (#171)
-            // (a shortcut of the user's own is ours also while Explorer runs: Explorer does not know it)
-            if (!EXPLORER_UP.load(Relaxed) || sc::cached(Action::BarClip) != Action::BarClip.default()) && is(Action::BarClip) {
+            // Win+V: open WinRust's custom Acrylic clipboard menu (unless disabled via Opt::NoWinV)
+            if (opt(Opt::NoWinV) == 0 || !EXPLORER_UP.load(Relaxed) || sc::cached(Action::BarClip) != Action::BarClip.default()) && is(Action::BarClip) {
                 if down0 {
                     eat_win();
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_V, 0, 0);
@@ -451,6 +479,30 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if k.vkCode == VK_ESCAPE as u32 && down {
                     SWITCHING.store(false, Relaxed);
                     PostMessageW(bar, ALT_UP, 1, 0);
+                    return 1;
+                }
+                // Move selected window between workspaces while Alt+Tab / Win+Tab is open:
+                // Ctrl+Left/Right, Shift+Left/Right, [ / ], or 1-9 (without Win held)
+                let win_held = held(VK_LWIN) || held(VK_RWIN);
+                let move_mod = held(VK_CONTROL) || held(VK_SHIFT);
+                if matches!(k.vkCode as u16, VK_LEFT | VK_RIGHT) && move_mod {
+                    if down {
+                        let wp = if k.vkCode as u16 == VK_LEFT { 10 } else { 11 };
+                        PostMessageW(bar, ALT_UP, wp, 0);
+                    }
+                    return 1;
+                }
+                if matches!(k.vkCode as u16, VK_OEM_4 | VK_OEM_6) && !win_held {
+                    if down {
+                        let wp = if k.vkCode as u16 == VK_OEM_4 { 10 } else { 11 };
+                        PostMessageW(bar, ALT_UP, wp, 0);
+                    }
+                    return 1;
+                }
+                if (0x31..=0x39).contains(&k.vkCode) && !win_held && !held(VK_CONTROL) {
+                    if down {
+                        PostMessageW(bar, ALT_UP, 20 + (k.vkCode as usize - 0x31), 0);
+                    }
                     return 1;
                 }
                 // the switcher owns these keys while open (they must not reach the app behind it, #92)

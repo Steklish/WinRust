@@ -66,6 +66,205 @@ pub fn is_start_menu_app(path: &str) -> bool {
     l.ends_with(".lnk") && l.contains(START_MENU) && !l.contains(START_MENU_STARTUP)
 }
 
+/// True for a `steam://rungameid/<appid>` launch row.
+pub fn is_steam_game_url(row: &str) -> bool {
+    steam_appid_of(row).is_some()
+}
+
+/// Extracts `<appid>` from `steam://rungameid/<appid>`.
+pub fn steam_appid_of(row: &str) -> Option<&str> {
+    let lower = row.trim();
+    let rest = if lower.len() >= 18 && lower[..18].eq_ignore_ascii_case("steam://rungameid/") {
+        &lower[18..]
+    } else {
+        return None;
+    };
+    let id = rest.split(['/', '?', '&', ' ']).next().unwrap_or("");
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// Extracts the `URL=` target from a Windows `.url` Internet Shortcut file.
+pub fn parse_url_shortcut_target(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let l = line.trim().strip_prefix('\u{feff}').unwrap_or(line.trim());
+        if l.len() >= 4 && l[..4].eq_ignore_ascii_case("URL=") {
+            let val = l[4..].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Extracts all quoted string tokens from Valve VDF/ACF text, unescaping `\\` and `\"`.
+fn vdf_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::<String>::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut s = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(esc) = chars.next() {
+                        s.push(esc);
+                    }
+                } else if ch == '"' {
+                    break;
+                } else {
+                    s.push(ch);
+                }
+            }
+            tokens.push(s);
+        }
+    }
+    tokens
+}
+
+/// Extracts all library folder paths from Steam's `libraryfolders.vdf`.
+pub fn parse_steam_libraries(vdf: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let tokens = vdf_tokens(vdf);
+    for i in 0..tokens.len().saturating_sub(1) {
+        if tokens[i].eq_ignore_ascii_case("path") {
+            let path = tokens[i + 1].trim().to_string();
+            if !path.is_empty() && !out.iter().any(|p: &String| p.eq_ignore_ascii_case(&path)) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Extracts `(appid, name)` from a Steam `appmanifest_<id>.acf`, skipping runtimes & redistributables.
+pub fn parse_steam_manifest(acf: &str) -> Option<(String, String)> {
+    let mut appid: Option<String> = None;
+    let mut name: Option<String> = None;
+    let tokens = vdf_tokens(acf);
+    for i in 0..tokens.len().saturating_sub(1) {
+        let key = &tokens[i];
+        let val = tokens[i + 1].trim();
+        if key.eq_ignore_ascii_case("appid") && appid.is_none() && !val.is_empty() && val.bytes().all(|b| b.is_ascii_digit()) {
+            appid = Some(val.to_string());
+        } else if key.eq_ignore_ascii_case("name") && name.is_none() && !val.is_empty() {
+            name = Some(val.to_string());
+        }
+        if appid.is_some() && name.is_some() {
+            break;
+        }
+    }
+    let (id, n) = (appid?, name?);
+    let low = n.to_lowercase();
+    if low.contains("redistributable")
+        || low.starts_with("proton ")
+        || low == "proton"
+        || low.starts_with("steam linux runtime")
+        || low.starts_with("steamworks common")
+    {
+        return None;
+    }
+    Some((id, n))
+}
+
+/// Steam's install folder from registry (`HKCU\Software\Valve\Steam\SteamPath`) or standard location.
+pub fn steam_dir() -> Option<std::path::PathBuf> {
+    if let Some(p) = crate::reg::get_text(r"HKCU\Software\Valve\Steam", "SteamPath") {
+        let path = std::path::PathBuf::from(p.replace('/', "\\"));
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let fallback = std::path::PathBuf::from(r"C:\Program Files (x86)\Steam");
+    fallback.is_dir().then_some(fallback)
+}
+
+/// Path to `steam.exe`, if installed (used as icon fallback for `steam://` rows without a `.url` file).
+pub fn steam_exe() -> Option<std::path::PathBuf> {
+    steam_dir().map(|d| d.join("steam.exe")).filter(|p| p.is_file())
+}
+
+/// Scans Start Menu `Steam\*.url` shortcuts and every Steam library's `steamapps\appmanifest_*.acf`
+/// across all drives (including exFAT drives like `D:\SteamLibrary` that the NTFS indexer skips).
+pub fn steam_games() -> Vec<App> {
+    use std::collections::{HashMap, HashSet};
+    let mut url_by_appid = HashMap::<String, (String, String)>::new(); // appid -> (name, .url path)
+    for var in ["APPDATA", "ProgramData"] {
+        let Some(base) = std::env::var_os(var) else { continue };
+        let dir = std::path::PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs\Steam");
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("url")) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            let Some(url) = parse_url_shortcut_target(&text) else { continue };
+            let Some(id) = steam_appid_of(&url) else { continue };
+            let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            url_by_appid.entry(id.to_string()).or_insert((name, p.to_string_lossy().into_owned()));
+        }
+    }
+
+    let mut libs = Vec::<std::path::PathBuf>::new();
+    let mut push_lib = |p: std::path::PathBuf| {
+        if p.is_dir() && !libs.iter().any(|x| x.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
+            libs.push(p);
+        }
+    };
+    if let Some(root) = steam_dir() {
+        let vdf = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = std::fs::read_to_string(&vdf) {
+            for lib in parse_steam_libraries(&text) {
+                push_lib(std::path::PathBuf::from(lib));
+            }
+        }
+        push_lib(root);
+    }
+    // Also discover any standalone X:\SteamLibrary folders (covers exFAT/portable libraries).
+    for ch in crate::search::drive_letters() {
+        push_lib(std::path::PathBuf::from(format!(r"{ch}:\SteamLibrary")));
+    }
+
+    let mut out = Vec::<App>::new();
+    let mut seen = HashSet::<String>::new();
+    // Prefer Start Menu .url entries first because they carry each game's real .ico icon.
+    for (_, (name, url_path)) in &url_by_appid {
+        let low = name.to_lowercase();
+        if seen.insert(low) {
+            out.push(App {
+                lower: name.to_lowercase(),
+                initials: initials(&name.to_lowercase()),
+                name: name.clone(),
+                row: url_path.clone(),
+            });
+        }
+    }
+    for lib in libs {
+        let steamapps = lib.join("steamapps");
+        for e in std::fs::read_dir(steamapps).into_iter().flatten().flatten() {
+            let p = e.path();
+            let fname = p.file_name().unwrap_or_default().to_string_lossy();
+            if !(fname.len() > 16
+                && fname[..12].eq_ignore_ascii_case("appmanifest_")
+                && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("acf")))
+            {
+                continue;
+            }
+            let Ok(acf) = std::fs::read_to_string(&p) else { continue };
+            let Some((appid, name)) = parse_steam_manifest(&acf) else { continue };
+            let low = name.to_lowercase();
+            if seen.insert(low.clone()) {
+                out.push(App {
+                    lower: low.clone(),
+                    initials: initials(&low),
+                    name,
+                    row: format!("steam://rungameid/{appid}"),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// This account's Start Menu programs folders, lower case and ending in `\`: the all-users one (ProgramData) and the
 /// user's own (APPDATA), the two Start itself lists. Empty when neither variable is set.
 pub fn own_start_menus() -> Vec<String> {
@@ -196,8 +395,12 @@ fn app_rows_in(found: &mut Vec<String>, apps: &[App], q: &str, menus: &[String],
 /// The name a launch of search row `row` is counted under (lower case), as Start counts it: a shortcut's file name, an
 /// Apps folder entry's display name (`name` looks it up). None for a row that is no app.
 pub fn usage_name(row: &str, name: impl FnOnce(&str) -> Option<String>) -> Option<String> {
-    if id_of(row).is_some() {
+    if id_of(row).is_some() || is_steam_game_url(row) {
         return name(row).map(|n| n.to_lowercase());
+    }
+    if row.to_ascii_lowercase().ends_with(".url") && row.to_lowercase().contains(START_MENU) {
+        let file = row.rsplit('\\').next().unwrap_or(row);
+        return Some(file.get(..file.len().saturating_sub(4)).unwrap_or(file).to_lowercase());
     }
     is_start_menu_app(row).then(|| {
         let file = row.rsplit('\\').next().unwrap_or(row);
@@ -316,9 +519,17 @@ mod shell {
         out
     }
 
-    /// The apps worth searching for: the Start Menu shortcuts and the Apps folder (Store apps).
+    /// The apps worth searching for: the Start Menu shortcuts, the Apps folder (Store apps),
+    /// and installed Steam games across every library (including non-NTFS drives).
     pub fn load() -> Vec<App> {
-        super::join(start_menu_shortcuts(), apps_folder())
+        let mut v = super::join(start_menu_shortcuts(), apps_folder());
+        let mut seen: std::collections::HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
+        for g in super::steam_games() {
+            if seen.insert(g.lower.clone()) {
+                v.push(g);
+            }
+        }
+        v
     }
 
     static CACHE: Mutex<Option<(Instant, Arc<Vec<App>>)>> = Mutex::new(None);
@@ -358,6 +569,146 @@ mod shell {
     pub fn name_of(row: &str) -> Option<String> {
         CACHE.lock().unwrap().as_ref()?.1.iter().find(|a| a.row.eq_ignore_ascii_case(row)).map(|a| a.name.clone())
     }
+}
+
+/// Unicode-safe Damerau-Levenshtein edit distance (handles adjacent transpositions like "chorme" -> "chrome").
+pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let (n, m) = (ac.len(), bc.len());
+    if n == 0 { return m; }
+    if m == 0 { return n; }
+    let w = m + 1;
+    let mut dp = vec![0usize; (n + 1) * w];
+    for i in 0..=n { dp[i * w] = i; }
+    for j in 0..=m { dp[j] = j; }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(ac[i - 1] != bc[j - 1]);
+            let mut best = (dp[(i - 1) * w + j] + 1)
+                .min(dp[i * w + (j - 1)] + 1)
+                .min(dp[(i - 1) * w + (j - 1)] + cost);
+            if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
+                best = best.min(dp[(i - 2) * w + (j - 2)] + 1);
+            }
+            dp[i * w + j] = best;
+        }
+    }
+    dp[n * w + m]
+}
+
+/// Unicode-safe minimum Damerau-Levenshtein edit distance between `q` and any non-empty prefix of `target`.
+/// Lets partial typos like "telw" match "telegram" (distance 1 to prefix "tele").
+pub fn prefix_damerau_levenshtein(q: &str, target: &str) -> usize {
+    let ac: Vec<char> = q.chars().collect();
+    let bc: Vec<char> = target.chars().collect();
+    let (n, m) = (ac.len(), bc.len());
+    if n == 0 { return 0; }
+    if m == 0 { return n; }
+    let w = m + 1;
+    let mut dp = vec![0usize; (n + 1) * w];
+    for i in 0..=n { dp[i * w] = i; }
+    for j in 0..=m { dp[j] = j; }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(ac[i - 1] != bc[j - 1]);
+            let mut best = (dp[(i - 1) * w + j] + 1)
+                .min(dp[i * w + (j - 1)] + 1)
+                .min(dp[(i - 1) * w + (j - 1)] + cost);
+            if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
+                best = best.min(dp[(i - 2) * w + (j - 2)] + 1);
+            }
+            dp[i * w + j] = best;
+        }
+    }
+    (1..=m).map(|j| dp[n * w + j]).min().unwrap_or(n)
+}
+
+/// Maximum allowed edit distance for a query of `len` characters.
+#[inline]
+pub fn max_typo_dist(len: usize) -> usize {
+    match len {
+        0..=1 => 0,
+        2..=4 => 1,
+        5..=8 => 2,
+        _ => 3.min(len / 2),
+    }
+}
+
+/// Maximum allowed edit distance for **prefix** fuzzy matching (stricter at length 2 to avoid noise).
+#[inline]
+fn max_prefix_typo_dist(len: usize) -> usize {
+    match len {
+        0..=2 => 0,
+        3..=4 => 1,
+        5..=8 => 2,
+        _ => 3.min(len / 2),
+    }
+}
+
+/// Returns the best matching app typo correction `(display_name, matched_word, edit_distance)`.
+/// Checks full app name, individual words, and word prefixes (e.g. "telw" -> "telegram" via "tele");
+/// ignores exact matches (`dist == 0`).
+pub fn best_typo_suggestion<'a>(
+    q: &str,
+    candidates: impl IntoIterator<Item = (&'a str, &'a str, u32)>,
+) -> Option<(&'a str, String, usize)> {
+    let ql = q.trim().to_lowercase();
+    let qlen = ql.chars().count();
+    let limit = max_typo_dist(qlen);
+    let prefix_limit = max_prefix_typo_dist(qlen);
+    if limit == 0 {
+        return None;
+    }
+    let qfirst = ql.chars().next();
+    // Sort key: (distance, is_prefix_only, first_char_differs, inv_uses, len_diff)
+    let mut best: Option<(usize, u8, u8, u32, usize, &'a str, String)> = None;
+    for (display, lower, uses) in candidates {
+        let mut local_best: Option<(usize, u8, String)> = None;
+        let mut consider = |dist: usize, is_prefix: u8, word: &str| {
+            if dist == 0 {
+                return;
+            }
+            let max_d = if is_prefix != 0 { prefix_limit } else { limit };
+            if dist > max_d {
+                return;
+            }
+            let cand_key = (dist, is_prefix);
+            if local_best.as_ref().is_none_or(|b| cand_key < (b.0, b.1)) {
+                local_best = Some((dist, is_prefix, word.to_string()));
+            }
+        };
+
+        // Full app name (exact or prefix fuzzy)
+        let d_full = damerau_levenshtein(&ql, lower);
+        consider(d_full, 0, lower);
+        if prefix_limit > 0 && lower.chars().count() > qlen {
+            let dp = prefix_damerau_levenshtein(&ql, lower);
+            consider(dp, 1, lower);
+        }
+
+        // Individual words inside the app name (exact or prefix fuzzy)
+        for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2) {
+            let wlen = word.chars().count();
+            if wlen.abs_diff(qlen) <= limit {
+                consider(damerau_levenshtein(&ql, word), 0, word);
+            }
+            if prefix_limit > 0 && wlen > qlen {
+                consider(prefix_damerau_levenshtein(&ql, word), 1, word);
+            }
+        }
+
+        let Some((dist, is_prefix, matched_word)) = local_best else {
+            continue;
+        };
+        let same_first = u8::from(matched_word.chars().next() != qfirst);
+        let len_diff = matched_word.chars().count().abs_diff(qlen);
+        let key = (dist, is_prefix, same_first, u32::MAX - uses, len_diff, display, matched_word);
+        if best.as_ref().is_none_or(|b| (key.0, key.1, key.2, key.3, key.4) < (b.0, b.1, b.2, b.3, b.4)) {
+            best = Some(key);
+        }
+    }
+    best.map(|(d, _, _, _, _, name, word)| (name, word, d))
 }
 
 #[cfg(test)]
@@ -548,5 +899,62 @@ mod tests {
         assert_eq!(s("calculator", "xyz"), None);
         assert_eq!(s("calculator", ""), None);
         assert_eq!(s("v", "v"), Some(0));
+    }
+
+    #[test]
+    fn typo_detector_finds_transpositions_and_skips_unrelated() {
+        assert_eq!(damerau_levenshtein("chorme", "chrome"), 1);
+        assert_eq!(damerau_levenshtein("telgram", "telegram"), 1);
+        assert_eq!(damerau_levenshtein("calcualtor", "calculator"), 1);
+        let apps = [
+            ("Google Chrome", "google chrome", 25u32),
+            ("Telegram", "telegram", 12),
+            ("Visual Studio Code", "visual studio code", 40),
+            ("Calculator", "calculator", 3),
+        ];
+        let s1 = best_typo_suggestion("chorme", apps.iter().copied()).unwrap();
+        assert_eq!(s1.0, "Google Chrome");
+        assert_eq!(s1.1, "chrome");
+        let s2 = best_typo_suggestion("telgram", apps.iter().copied()).unwrap();
+        assert_eq!(s2.0, "Telegram");
+        assert_eq!(s2.1, "telegram");
+        // Prefix typos: "telw" is 1 edit from "tele" (prefix of "telegram")
+        assert_eq!(prefix_damerau_levenshtein("telw", "telegram"), 1);
+        let s3 = best_typo_suggestion("telw", apps.iter().copied()).unwrap();
+        assert_eq!(s3.0, "Telegram");
+        assert_eq!(s3.1, "telegram");
+        let s4 = best_typo_suggestion("tleg", apps.iter().copied()).unwrap();
+        assert_eq!(s4.0, "Telegram");
+        let s5 = best_typo_suggestion("chom", apps.iter().copied()).unwrap();
+        assert_eq!(s5.0, "Google Chrome");
+        assert_eq!(s5.1, "chrome");
+        // Exact prefix is dist 0 and must not be flagged as a typo
+        assert!(best_typo_suggestion("tele", apps.iter().copied()).is_none());
+        assert!(best_typo_suggestion("zz", apps.iter().copied()).is_none());
+        assert!(best_typo_suggestion("zzzzzzzzzz", apps.iter().copied()).is_none());
+    }
+
+    #[test]
+    fn steam_parsers_extract_libraries_games_and_urls() {
+        let vdf = r#"
+"libraryfolders"
+{
+	"0" { "path"		"C:\\Program Files (x86)\\Steam" }
+	"1" { "path"		"D:\\SteamLibrary" }
+}
+"#;
+        assert_eq!(parse_steam_libraries(vdf), vec![r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"]);
+        let game = r#""AppState" { "appid" "1422450" "name" "Deadlock" }"#;
+        let redist = r#""AppState" { "appid" "228980" "name" "Steamworks Common Redistributables" }"#;
+        assert_eq!(
+            parse_steam_manifest("\"AppState\"\n{\n\t\"appid\"\t\"1422450\"\n\t\"name\"\t\"Deadlock\"\n}\n"),
+            Some(("1422450".into(), "Deadlock".into()))
+        );
+        assert!(parse_steam_manifest("\"AppState\"\n{\n\t\"appid\"\t\"228980\"\n\t\"name\"\t\"Steamworks Common Redistributables\"\n}\n").is_none());
+        let _ = (game, redist);
+        let url_file = "[InternetShortcut]\r\nURL=steam://rungameid/1422450\r\nIconFile=C:\\foo.ico\r\n";
+        assert_eq!(parse_url_shortcut_target(url_file).as_deref(), Some("steam://rungameid/1422450"));
+        assert_eq!(steam_appid_of("steam://rungameid/1422450"), Some("1422450"));
+        assert!(steam_appid_of("https://store.steampowered.com").is_none());
     }
 }

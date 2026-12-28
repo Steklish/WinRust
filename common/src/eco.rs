@@ -17,6 +17,7 @@ const TICK: Duration = Duration::from_secs(5);
 const KEEP: &[&str] = &[
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "dwm.exe",
     "audiodg.exe", "fontdrvhost.exe", "svchost.exe", "msmpeng.exe", "topbar.exe", "reshell.exe", "rs-shell.exe", "task manager.exe",
+    "cyber-bg.exe", "rust-explorer.exe", "rust-settings.exe", "winrust-term.exe",
     "discord.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "teamspeak.exe", "ts3client_win64.exe", "mumble.exe",
 ];
 
@@ -47,6 +48,25 @@ unsafe fn times(h: HANDLE) -> Option<(u64, u64)> {
     let z = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut c, mut e, mut k, mut u) = (z, z, z, z);
     (unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) } != 0).then(|| (ft(c), ft(k) + ft(u)))
+}
+
+/// Disables Windows 11 EcoQoS / execution-speed power throttling for the current process so
+/// shell UI animations, island morphs, and wallpaper shaders stay locked at full frame rate.
+pub fn disable_throttling() {
+    let s = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    unsafe {
+        let me = GetCurrentProcess();
+        SetProcessInformation(
+            me,
+            ProcessPowerThrottling,
+            (&s as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
 }
 
 fn throttle(h: HANDLE, on: bool) {

@@ -119,7 +119,36 @@ pub fn init_scale() {
 }
 
 pub fn set_dpi(dpi: u32) {
-    if dpi != 0 { SCALE.set(dpi as f32 / 96.0); NEW_W.set(0); }
+    if dpi != 0 {
+        let user = if desk() { 1.0 } else { crate::prefs::ui_scale_pct() as f32 / 100.0 };
+        SCALE.set((dpi as f32 / 96.0) * user);
+        NEW_W.set(0);
+    }
+}
+
+/// Applies a changed UI scale or layout density live across chrome, sidebar, list fonts, and rows.
+pub unsafe fn apply_layout_prefs(h: HWND) {
+    set_dpi(GetDpiForWindow(h));
+    let (old_n, old_d) = FONTS.replace((0, 0));
+    if old_n != 0 { DeleteObject(old_n as _); }
+    if old_d != 0 { DeleteObject(old_d as _); }
+    let (list, glist, tab, edit) = ST.with_borrow(|s| (s.main_list, s.glist, s.tab, s.edit));
+    let (body, _) = list_fonts();
+    for l in [list, glist] {
+        if l.is_null() { continue; }
+        SendMessageW(l, WM_SETFONT, body as usize, 1);
+        row_height(l, SendMessageW(l, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize);
+        if SendMessageW(l, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS as isize {
+            measure_columns(l, false);
+        }
+        InvalidateRect(l, ptr::null(), 1);
+    }
+    if !edit.is_null() { SendMessageW(edit, WM_SETFONT, body as usize, 1); }
+    let mut cr: RECT = std::mem::zeroed();
+    GetClientRect(h, &mut cr);
+    layout_children(cr.right, cr.bottom);
+    if !tab.is_null() { place_edit(tab); InvalidateRect(tab, ptr::null(), 0); }
+    InvalidateRect(h, ptr::null(), 1);
 }
 
 pub fn sc(v: i32) -> i32 { (v as f32 * SCALE.get()).round() as i32 }
@@ -181,12 +210,60 @@ pub fn font(px: i32, weight: i32, face: &str) -> isize {
 
 // ---------- window frame ----------
 
+/// Whether Win11 DWM Acrylic is enabled for the Explorer window frame & top chrome (`%APPDATA%\topbar-explorer-acrylic.txt = 1`).
+pub fn acrylic_on() -> bool {
+    let on = std::env::var_os("APPDATA")
+        .and_then(|a| std::fs::read_to_string(PathBuf::from(a).join("topbar-explorer-acrylic.txt")).ok())
+        .is_some_and(|s| s.trim_start_matches('\u{feff}').trim() == "1");
+    on && !winrust_common::style::style().square()
+}
+
+fn read_appdata_u32(name: &str) -> u32 {
+    std::env::var_os("APPDATA")
+        .and_then(|a| std::fs::read_to_string(PathBuf::from(a).join(name)).ok())
+        .and_then(|s| s.trim_start_matches('\u{feff}').trim().parse().ok())
+        .unwrap_or(0)
+}
+
+pub(crate) fn explorer_tint_alpha() -> u32 {
+    match read_appdata_u32("topbar-explorer-tint.txt") {
+        p @ 1..=95 => 255 * p / 100,
+        _ => 185,
+    }
+}
+
+pub(crate) fn explorer_corner_pref() -> i32 {
+    match read_appdata_u32("topbar-explorer-corners.txt") {
+        1 => 1, // square (matches global corner setting)
+        2 => 2, // rounded
+        _ => if winrust_common::style::style().square() { 1 } else { 2 },
+    }
+}
+
+/// Applies or removes native Win11 DWM Acrylic behind the Explorer title bar and top chrome strip.
+pub fn apply_backdrop(h: HWND) {
+    use windows_sys::Win32::{Graphics::Dwm::DwmExtendFrameIntoClientArea, UI::Controls::MARGINS};
+    unsafe {
+        let on = acrylic_on();
+        let backdrop: i32 = if on { 3 /* DWMSBT_TRANSIENTWINDOW (Acrylic) */ } else { 0 };
+        DwmSetWindowAttribute(h, 38, &backdrop as *const _ as _, 4);
+        let cap: u32 = if on { 0xFFFF_FFFE /* DWMWA_COLOR_NONE */ } else { pal().bg };
+        DwmSetWindowAttribute(h, 35, &cap as *const _ as _, 4);
+        let margins = if on {
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: sc(CHROME_H), cyBottomHeight: 0 }
+        } else {
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }
+        };
+        DwmExtendFrameIntoClientArea(h, &margins);
+    }
+}
+
 /// Dark title bar in the bar's colours, rounded corners.
 pub fn dark_title(h: HWND) {
     unsafe {
         let set = |attr: u32, v: i32| { DwmSetWindowAttribute(h, attr, &v as *const _ as _, 4); };
         set(20, !winrust_common::style::style().light() as i32); // immersive dark mode, except on the light style
-        set(33, if winrust_common::style::style().square() { 1 } else { 2 }); // round corners, square in the terminal and tiling styles
+        set(33, explorer_corner_pref()); // round or square corners synced with global setting
         set(35, pal().bg as i32); // caption
         set(36, pal().text as i32); // caption text
         set(34, pal().line as i32); // border
@@ -233,6 +310,7 @@ pub unsafe fn restyle(h: HWND) {
         DeleteObject(f as HGDIOBJ);
     }
     dark_title(h);
+    if !desk() { apply_backdrop(h); }
     dark_mode();
     // the window class was registered with the old background brush (shows while a pane resizes)
     let old = SetClassLongPtrW(h, GCLP_HBRBACKGROUND, CreateSolidBrush(pal().bg) as isize);
@@ -324,11 +402,16 @@ const GRID_CARD_X: i32 = 6; // margin between a grid item card and its cell side
 const GRID_CARD_TOP: i32 = 2; // margin above a grid item card
 const GRID_CARD_BOTTOM: i32 = 2; // margin below a grid item card
 
-/// Details rows get DETAILS_ROW_H tall through an empty 1 px wide state image list (a row is as tall as its tallest image).
+/// Active details row pitch (30 Compact / 40 Normal / 50 Cozy).
+pub fn details_row_h() -> i32 {
+    if desk() { DETAILS_ROW_H } else { crate::prefs::density_row_h(crate::prefs::density()) }
+}
+
+/// Details rows get `details_row_h()` tall through an empty 1 px wide state image list.
 /// The thumbnail view instead gets icon cells sized by `thumb_spacing`, which always leaves room for two lines.
 pub fn row_height(list: HWND, on: bool) {
     unsafe {
-        let il = if on { ImageList_Create(1, sc(DETAILS_ROW_H), ILC_COLOR32, 1, 1) as isize } else { 0 };
+        let il = if on { ImageList_Create(1, sc(details_row_h()), ILC_COLOR32, 1, 1) as isize } else { 0 };
         let old = SendMessageW(list, LVM_SETIMAGELIST, LVSIL_STATE as usize, il);
         if old != 0 { ImageList_Destroy(old as _); }
         if !on && !desk() { thumb_spacing(list); }
@@ -496,7 +579,8 @@ pub unsafe fn begin_rename(list: HWND, edit: HWND, item: usize, is_dir: bool, na
     let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
     let (mut iw, mut ih) = (0, 0);
     ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
-    let left = r.left + sc(16) + iw + sc(12);
+    let cb_pad = if crate::prefs::checkbox_mode() != 2 && !ST.with(|c| c.try_borrow().is_ok_and(|s| this_pc(&s.dir) && !searching())) { sc(24) } else { 0 };
+    let left = r.left + sc(16) + cb_pad + iw + sc(12);
     let right = (r.left + cw0 - sc(12)).max(left + sc(48));
     let eh = sc(20).min((r.bottom - r.top - sc(8)).max(sc(16)));
     let top = (r.top + r.bottom - eh) / 2;
@@ -691,25 +775,53 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let focus = GetFocus() == list;
             let pill = rc(sc(CARD_X), r.top + sc(CARD_TOP), right - sc(CARD_X), r.bottom - sc(CARD_BOTTOM));
             let bg = match (sel, focus) {
-                (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
-                (true, false) => mix(listbg(), pal().text, 0.10),
-                _ if hot => mix(listbg(), pal().text, 0.055),
+                (true, true) => mix(listbg(), pal().accent, if hot { 0.30 } else { 0.24 }),
+                (true, false) => mix(listbg(), pal().accent, 0.14),
+                _ if hot => mix(listbg(), pal().text, 0.06),
                 _ => listbg(),
             };
             if clip == clipcue::COPY {
                 // a copied file waiting to be pasted: a thin accent outline round the row
                 fill(dc, pill, mix(listbg(), pal().accent, 0.55), sc(10));
                 fill(dc, rc(pill.left + 1, pill.top + 1, pill.right - 1, pill.bottom - 1), bg, sc(10) - 2);
+            } else if sel {
+                // crisp accent border so selected folders/files stand out unmistakably
+                fill(dc, pill, mix(listbg(), pal().accent, if focus { 0.65 } else { 0.35 }), sc(10));
+                fill(dc, rc(pill.left + 1, pill.top + 1, pill.right - 1, pill.bottom - 1), bg, sc(9));
             } else if bg != listbg() { fill(dc, pill, bg, sc(10)); }
-            if sel { fill(dc, rc(pill.left, pill.top + sc(8), pill.left + sc(3), pill.bottom - sc(8)), if focus { pal().accent } else { pal().dim }, sc(3)); }
+            if sel {
+                let inner = rc(pill.left + 1, pill.top + 1, pill.right - 1, pill.bottom - 1);
+                crate::prefs::paint_screentone_accent(dc, inner, pal().text, pal().accent, true, if focus { 0.72 } else { 0.40 });
+                fill(dc, rc(pill.left, pill.top + sc(6), pill.left + sc(3), pill.bottom - sc(6)), if focus { pal().accent } else { mix(pal().dim, pal().accent, 0.5) }, sc(3));
+            }
             // columns from the header widths (left of the row = minus the horizontal scroll)
             let cw: Vec<i32> = (0..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
             let x: Vec<i32> = (0..4).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
+            // Optional left-side selection checkbox (Auto: hover/selected, Always, or Off)
+            let cb_mode = crate::prefs::checkbox_mode();
+            let cb_pad = if cb_mode != 2 && !drives { sc(24) } else { 0 };
+            if cb_mode != 2 && !drives && (cb_mode == 1 || sel || hot) {
+                let cb = checkbox_rect(pill, x[0]);
+                if sel {
+                    fill(dc, cb, pal().accent, sc(4));
+                    let f_ck = font(11, 700, winrust_common::style::icon_face()) as HFONT;
+                    let ocf = SelectObject(dc, f_ck);
+                    SetBkMode(dc, TRANSPARENT as i32);
+                    text(dc, "\u{E73E}", cb, if winrust_common::style::style().light() { 0x00FF_FFFF } else { pal().bg }, DT_CENTER);
+                    SelectObject(dc, ocf);
+                    DeleteObject(f_ck);
+                } else {
+                    let bc = if hot { mix(pal().dim, pal().accent, 0.65) } else { pal().line };
+                    fill(dc, cb, bc, sc(4));
+                    fill(dc, rc(cb.left + 1, cb.top + 1, cb.right - 1, cb.bottom - 1), bg, sc(3));
+                }
+            }
             let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
             let (mut iw, mut ih) = (0, 0);
             ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
-            if icon >= 0 && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
-            else if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
+            let icon_x = x[0] + sc(16) + cb_pad;
+            if icon >= 0 && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, icon_x, (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
+            else if icon >= 0 { ImageList_Draw(himl as _, icon, dc, icon_x, (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
             let (f_name, f_det) = list_fonts();
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
@@ -726,7 +838,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 fill(dc, rc(frame.left + 1, frame.top + 1, frame.right - 1, frame.bottom - 1), self::pill(), sc(4));
                 fill(dc, rc(frame.left + 1, frame.bottom - sc(2), frame.right - 1, frame.bottom), pal().accent, sc(2));
             } else {
-                text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), pill.top, x[1] - sc(8), pill.bottom), pal().text, DT_LEFT);
+                text(dc, &shown, rc(icon_x + iw + sc(12), pill.top, x[1] - sc(8), pill.bottom), pal().text, DT_LEFT);
             }
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
@@ -1224,6 +1336,13 @@ fn card_rect(item: RECT, cr: RECT) -> RECT {
     rc(sc(CARD_X), item.top + sc(CARD_TOP), columns_right(cr.right) - sc(CARD_X), item.bottom - sc(CARD_BOTTOM))
 }
 
+/// Hit/draw rect for the left-side selection checkbox inside a Details row card.
+fn checkbox_rect(pill: RECT, col0_x: i32) -> RECT {
+    let s = sc(16).max(12);
+    let cy = (pill.top + pill.bottom) / 2;
+    rc(col0_x + sc(14), cy - s / 2, col0_x + sc(14) + s, cy - s / 2 + s)
+}
+
 /// The visible card of a thumbnail grid item; the space around it is a margin.
 fn grid_card_rect(item: RECT) -> RECT {
     rc(item.left + sc(GRID_CARD_X), item.top + sc(GRID_CARD_TOP), item.right - sc(GRID_CARD_X), item.bottom - sc(GRID_CARD_BOTTOM))
@@ -1353,7 +1472,7 @@ unsafe fn move_margin_drag(h: HWND, pt: POINT) {
         let (left, right) = (sc(CARD_X), columns_right(cr.right) - sc(CARD_X));
         let x_hit = new_r.left < right && new_r.right > left;
         if x_hit {
-            let row_h = sc(DETAILS_ROW_H).max(1);
+            let row_h = sc(details_row_h()).max(1);
             let top_idx = (SendMessageW(h, LVM_GETTOPINDEX, 0, 0) as i32).max(0);
             let mut tr = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             let top_top = if SendMessageW(h, LVM_GETITEMRECT, top_idx as usize, &mut tr as *mut _ as isize) != 0 { tr.top } else {
@@ -1541,6 +1660,38 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
             if let Some(b) = heading_at(h, x, y) {
                 if m == WM_LBUTTONDOWN { SetFocus(h); toggle_icon_group(h, b); }
                 return 0; // the second press of a double click must not fold it back
+            }
+        }
+        // Details view left-side checkbox toggles multi-selection cleanly without clearing other items or opening
+        if custom_rows(h) && crate::prefs::checkbox_mode() != 2 && ST.with(|c| c.try_borrow().is_ok_and(|s| !(this_pc(&s.dir) && !searching()))) {
+            let mut ht: LVHITTESTINFO = std::mem::zeroed();
+            ht.pt = POINT { x, y };
+            let i = SendMessageW(h, LVM_HITTEST, 0, &mut ht as *mut _ as isize);
+            if let Ok(idx) = usize::try_from(i) {
+                let is_hdr = ST.with(|c| c.try_borrow().ok().and_then(|s| s.rows.get(idx).map(|r| r.hdr)).unwrap_or(false));
+                if !is_hdr {
+                    let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
+                    let mut cr: RECT = std::mem::zeroed();
+                    GetClientRect(h, &mut cr);
+                    if SendMessageW(h, LVM_GETITEMRECT, idx, &mut r as *mut _ as isize) != 0 {
+                        let pill = card_rect(r, cr);
+                        let cb = checkbox_rect(pill, r.left);
+                        let hit_cb = x >= cb.left - sc(4) && x < cb.right + sc(4) && y >= pill.top && y < pill.bottom;
+                        if hit_cb {
+                            if m == WM_LBUTTONDOWN {
+                                SetFocus(h);
+                                let was = SendMessageW(h, LVM_GETITEMSTATE, idx, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
+                                let mut it: LVITEMW = std::mem::zeroed();
+                                it.stateMask = LVIS_SELECTED;
+                                it.state = if was { 0 } else { LVIS_SELECTED };
+                                SendMessageW(h, LVM_SETITEMSTATE, idx, &it as *const _ as isize);
+                                redraw_row(h, idx as isize);
+                                status_dirty(GetParent(h));
+                            }
+                            return 0;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1799,12 +1950,39 @@ unsafe fn paint_chrome(hwnd: HWND) {
     let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(|t| label(&t.dir)).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone())));
     let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { EndPaint(hwnd, &ps); return };
     BUSY.set(false);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
+    let use_acrylic = acrylic_on();
+    let (dc, bmp, bits) = if use_acrylic {
+        let dc = CreateCompatibleDC(wdc);
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = cr.right.max(1);
+        bmi.bmiHeader.biHeight = -cr.bottom.max(1);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        let mut bits: *mut std::ffi::c_void = ptr::null_mut();
+        let bmp = CreateDIBSection(wdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        (dc, bmp, bits as *mut u32)
+    } else {
+        (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom), ptr::null_mut())
+    };
     let old = SelectObject(dc, bmp);
     let bg = CreateSolidBrush(pal().bg);
     FillRect(dc, &cr, bg);
     DeleteObject(bg);
-    winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    let bg_ref = if !bits.is_null() {
+        GdiFlush();
+        let px = std::slice::from_raw_parts_mut(bits, (cr.right.max(1) * cr.bottom.max(1)) as usize);
+        px.iter_mut().for_each(|p| *p &= 0x00FF_FFFF);
+        px.to_vec()
+    } else {
+        Vec::new()
+    };
+    if !use_acrylic {
+        winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    }
+    // Exact taskbar/island global-synced 45° Ben-Day screentone across the chrome header
+    crate::prefs::paint_screentone_surface(dc, cr, pal().bg, pal().text, pal().accent, if use_acrylic { 0.85 } else { 1.0 });
+    let _pm = winrust_common::dwrite::premultiplied_scope(use_acrylic);
     SetBkMode(dc, TRANSPARENT as i32);
     let l = layout(cr.right, labels.len());
     let hot = HOT.get();
@@ -1817,6 +1995,9 @@ unsafe fn paint_chrome(hwnd: HWND) {
         let (th, ta) = (hv(TAB + i as i32, hot == TAB + i as i32 || hot == CLOSE + i as i32), hv(1000 + i as i32, on));
         let p = press_t(TAB + i as i32);
         fill(dc, *t, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.35 * p), sc(8));
+        if on || th > 0.05 {
+            crate::prefs::paint_screentone_accent(dc, *t, pal().text, pal().accent, true, if on { 0.74 } else { 0.34 * th });
+        }
         if ta > 0.01 { fill(dc, rc(t.left + (t.right - t.left) / 2 - sc(12), t.bottom - sc(3), t.left + (t.right - t.left) / 2 + sc(12), t.bottom), mix(pal().active, pal().accent, ta), sc(3)); }
         SelectObject(dc, f_txt);
         text(dc, &labels[i], rc(t.left + sc(14), t.top, t.right - sc(if labels.len() > 1 { 30 } else { 10 }), t.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
@@ -1923,6 +2104,29 @@ unsafe fn paint_chrome(hwnd: HWND) {
     CRUMBS.set(crumbs);
 
     fill(dc, rc(0, cr.bottom - 1, cr.right, cr.bottom), pal().line, 0); // hairline under the chrome
+    if !bits.is_null() && !bg_ref.is_empty() {
+        GdiFlush();
+        let tint_a: u32 = explorer_tint_alpha(); // synced with global Acrylic tint (default ~72%)
+        let px = std::slice::from_raw_parts_mut(bits, bg_ref.len());
+        for (p, &b) in px.iter_mut().zip(&bg_ref) {
+            let (rgb, fa) = (*p & 0x00FF_FFFF, *p >> 24);
+            if fa == 0 {
+                if rgb != b {
+                    *p = 0xFF00_0000 | rgb;
+                } else {
+                    let ch = |s: u32| (((b >> s) & 255) * tint_a / 255) << s;
+                    *p = (tint_a << 24) | ch(16) | ch(8) | ch(0);
+                }
+            } else {
+                let out = fa + tint_a * (255 - fa) / 255;
+                let ch = |s: u32| {
+                    let less = ((b >> s) & 255) * (255 - fa) * (255 - tint_a) / (255 * 255);
+                    ((rgb >> s) & 255).saturating_sub(less).min(out) << s
+                };
+                *p = (out << 24) | ch(16) | ch(8) | ch(0);
+            }
+        }
+    }
     BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, of);
     for f in [f_txt, f_glyph, f_small, f_chip] { DeleteObject(f); }
@@ -1975,6 +2179,7 @@ pub unsafe fn paint_status(h: HWND) {
     FillRect(dc, &strip, bg);
     DeleteObject(bg);
     winrust_common::style::backdrop(dc, strip, sc(100) as f32 / 100.0);
+    crate::prefs::paint_screentone_surface(dc, strip, pal().bg, pal().text, pal().accent, 1.0);
     fill(dc, rc(0, strip.top, cr.right, strip.top + 1), pal().line, 0); // hairline above the status line
     let snap = ST.with(|c| {
         c.try_borrow().ok().map(|s| {
@@ -2221,9 +2426,11 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_RBUTTONDOWN => return 0, // handled on the release; the painted chrome has no default menu
         WM_RBUTTONUP => {
-            // unused toolbar space (not a button, a tab or the address pill): the current folder's own menu
+            // Right-click on the VIEW button opens the full View & Layout customization menu directly.
             let l = layout_now();
-            if y >= sc(40) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
+            if hit(&l, x, y) == VIEW {
+                PostMessageW(GetParent(h), WM_UI, 27, 0);
+            } else if y >= sc(40) && hit(&l, x, y) == NONE && !inside(&l.pill, x, y) {
                 PostMessageW(GetParent(h), WM_UI, 23, 0);
             }
         }
@@ -2231,6 +2438,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             // edit got / lost focus: shown only while typing (the path parts otherwise), outline colour
             ShowWindow(lp as HWND, if (wp >> 16) == 0x0100 { SW_SHOW } else { SW_HIDE });
             if (wp >> 16) == 0x0200 {
+                crate::addr_complete::hide();
                 set_asking(false); // left without a search: the box is an address again
                 SendMessageW(lp as HWND, 0x1501, 0, w("").as_ptr() as isize); // EM_SETCUEBANNER: no hint
             }

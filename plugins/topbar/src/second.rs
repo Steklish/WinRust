@@ -664,7 +664,13 @@ unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
     match i {
         CLOCK if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Cal),
         CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
-        0 if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Start),
+        0 if msg == WM_LBUTTONDOWN => {
+            if crate::opt(crate::Opt::GraphSearch) != 0 {
+                fly::toggle_start();
+            } else {
+                panel(hwnd, fly::Kind::Start);
+            }
+        }
         1.. => {
             if (shift_click(msg, wp) || (msg == WM_MBUTTONDOWN && crate::opt(crate::Opt::MidNew) != 0)) && let Some(button) = button_key(i) {
                 launch_instance(button);

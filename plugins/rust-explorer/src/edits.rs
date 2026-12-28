@@ -83,14 +83,59 @@ pub(super) unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp:
     }
 }
 
-/// Address bar subclass: Enter / Esc go to the main window, everything else is the normal edit control.
+/// Address bar subclass: Tab completion, ↑↓ folder dropdown navigation, → step-in, Alt+← step-up,
+/// fuzzy typo autocorrect on Enter, Esc closes popup first then exits bar.
 pub(super) unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if matches!(wp, 13 | 27) && matches!(m, WM_KEYDOWN | WM_CHAR) {
-            if m == WM_KEYDOWN { PostMessageW(GetAncestor(h, GA_ROOT), WM_GO, wp, 0); }
-            return 0; // WM_CHAR swallowed so there is no beep
+        if m == WM_KEYDOWN || m == WM_SYSKEYDOWN {
+            match wp {
+                9 /* VK_TAB */ if !ui::asking() => {
+                    let shift = GetKeyState(0x10) < 0;
+                    crate::addr_complete::handle_tab(h, shift);
+                    return 0;
+                }
+                40 /* VK_DOWN */ if !ui::asking() => {
+                    if crate::addr_complete::handle_arrow(h, 1) { return 0; }
+                }
+                38 /* VK_UP */ if !ui::asking() => {
+                    if crate::addr_complete::handle_arrow(h, -1) { return 0; }
+                }
+                39 /* VK_RIGHT */ if !ui::asking() && crate::addr_complete::is_visible() => {
+                    if crate::addr_complete::handle_step_in(h) { return 0; }
+                }
+                37 /* VK_LEFT */ if !ui::asking() && m == WM_SYSKEYDOWN => {
+                    if crate::addr_complete::handle_step_up(h) { return 0; }
+                }
+                13 /* VK_RETURN */ => {
+                    PostMessageW(GetAncestor(h, GA_ROOT), WM_GO, 13, 0);
+                    return 0;
+                }
+                27 /* VK_ESCAPE */ => {
+                    if crate::addr_complete::is_visible() {
+                        crate::addr_complete::hide();
+                    } else {
+                        PostMessageW(GetAncestor(h, GA_ROOT), WM_GO, 27, 0);
+                    }
+                    return 0;
+                }
+                _ => {}
+            }
         }
-        if m == WM_CHAR && wp == 0x7F { delete_word(h); return 0; }
-        CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(EDIT_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp)
+        if m == WM_CHAR && matches!(wp, 9 | 13 | 27) {
+            return 0; // swallowed so there is no system beep
+        }
+        if m == WM_CHAR && wp == 0x7F {
+            delete_word(h);
+            crate::addr_complete::refresh(h, false);
+            return 0;
+        }
+        if m == WM_KILLFOCUS {
+            crate::addr_complete::hide();
+        }
+        let r = CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(EDIT_OLD.load(std::sync::atomic::Ordering::Relaxed)), h, m, wp, lp);
+        if matches!(m, WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR) && !ui::asking() {
+            crate::addr_complete::refresh(h, false);
+        }
+        r
     }
 }

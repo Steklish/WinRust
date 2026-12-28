@@ -81,6 +81,7 @@ struct PanelState {
 thread_local! {
     static HIST: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static PANEL: RefCell<Option<PanelState>> = const { RefCell::new(None) };
+    static CLIP_BG: RefCell<Option<(i32, i32, Vec<u32>)>> = const { RefCell::new(None) };
     static CLASS_READY: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -484,6 +485,7 @@ unsafe fn cursor_origin(pw: i32, ph: i32) -> (i32, i32) {
 }
 
 unsafe fn close_panel() {
+    CLIP_BG.set(None);
     if let Some(st) = PANEL.take() {
         if !st.hwnd.is_null() {
             DestroyWindow(st.hwnd);
@@ -495,14 +497,25 @@ unsafe fn apply_window_style(hw: HWND, pw_px: i32, ph_px: i32) {
     let st = crate::style();
     let dark: i32 = (!st.light()) as i32;
     let _ = DwmSetWindowAttribute(hw, 20, &dark as *const i32 as _, 4);
-    let corner: i32 = if st.square() { 1 } else { 2 }; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+    let corner: i32 = match crate::opt(crate::Opt::PanelRadius) {
+        1 => 1, // DWMWCP_DONOTROUND
+        2 => 3, // DWMWCP_ROUNDSMALL
+        _ if st.square() => 1,
+        _ => 2, // DWMWCP_ROUND
+    };
     let dwm = DwmSetWindowAttribute(hw, 33, &corner as *const i32 as _, 4) == 0;
-    if st.square() || dwm {
+    if corner == 1 || dwm {
         SetWindowRgn(hw, null_mut(), 1);
     } else {
         SetWindowRgn(hw, CreateRoundRectRgn(0, 0, pw_px + 1, ph_px + 1, crate::sc(14), crate::sc(14)), 1);
     }
-    let border = crate::pal().line;
+    let border: u32 = match crate::opt(crate::Opt::PanelBorder) {
+        1 => 0xFFFF_FFFE, // DWMWA_COLOR_NONE
+        2 => crate::pal().accent,
+        3 => crate::pal().line,
+        4 => crate::mix(crate::pal().bg, crate::pal().text, 0.12),
+        _ => crate::pal().line,
+    };
     let _ = DwmSetWindowAttribute(hw, 34, &border as *const u32 as _, 4);
 }
 
@@ -598,6 +611,14 @@ pub unsafe fn show(bar: HWND, _cx: i32) {
     let (_, ph) = HIST.with_borrow(|v| content_and_panel_h(v));
     let (pw_px, ph_px) = (crate::sc(PANEL_W), crate::sc(ph));
     let (x, y) = cursor_origin(pw_px, ph_px);
+    let p_mode = crate::opt(crate::Opt::PanelAcrylic);
+    if matches!(p_mode, 1 | 2) {
+        let ta = crate::acrylic::bar_tint_alpha(p_mode, 0);
+        let px = crate::acrylic::snapshot_rect(x, y, pw_px, ph_px, p_mode, crate::pal().bg, ta);
+        CLIP_BG.set(Some((pw_px, ph_px, px)));
+    } else {
+        CLIP_BG.set(None);
+    }
     let hw = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         cls.as_ptr(),
@@ -693,11 +714,42 @@ unsafe fn paint(hw: HWND) {
     let card_hover = if light { crate::mix(card_bg, p.accent, 0.06) } else { crate::mix(card_bg, p.text, 0.05) };
     let card_edge = if light { crate::mix(bg, p.line, 0.9) } else { crate::mix(card_bg, p.text, 0.08) };
 
-    let outer_edge = if light { crate::mix(bg, p.dim, 0.3) } else { crate::mix(bg, p.text, 0.12) };
-    crate::fill(dc, cr, outer_edge, 0);
-    let inner_cr = RECT { left: 1, top: 1, right: (w - 1).max(1), bottom: (h - 1).max(1) };
-    crate::fill(dc, inner_cr, bg, 0);
-    winrust_common::style::backdrop(dc, inner_cr, crate::sc(100) as f32 / 100.0);
+    let p_acrylic = matches!(crate::opt(crate::Opt::PanelAcrylic), 1 | 2);
+    let wash_c = if light { crate::rgb(0, 0, 0) } else { crate::rgb(255, 255, 255) };
+    let drew_bg = p_acrylic && CLIP_BG.with_borrow(|slot| {
+        let Some((bw, bh, px)) = slot.as_ref() else { return false };
+        if *bw != w || *bh < h || px.len() < (w * h) as usize {
+            return false;
+        }
+        let mut bi: BITMAPINFO = zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..zeroed()
+        };
+        SetDIBitsToDevice(dc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32, px.as_ptr() as _, &bi, DIB_RGB_COLORS) != 0
+    });
+    if !drew_bg {
+        let outer_edge = if light { crate::mix(bg, p.dim, 0.3) } else { crate::mix(bg, p.text, 0.12) };
+        crate::fill(dc, cr, outer_edge, 0);
+        let inner_cr = RECT { left: 1, top: 1, right: (w - 1).max(1), bottom: (h - 1).max(1) };
+        crate::fill(dc, inner_cr, bg, 0);
+        winrust_common::style::backdrop(dc, inner_cr, crate::sc(100) as f32 / 100.0);
+    }
+    let dot_c = winrust_common::screentone::theme_dot_color(bg, p.text, light);
+    winrust_common::screentone::paint_dc_raw(
+        dc as _,
+        [1, 1, (w - 1).max(1), (h - 1).max(1)],
+        crate::sc(100) as f32 / 100.0,
+        dot_c,
+        p.accent,
+        winrust_common::screentone::Shape::Surface,
+        if drew_bg { 0.85 } else { 1.0 },
+    );
 
     let ui = winrust_common::style::ui_face();
     let ico = winrust_common::style::icon_face();
@@ -734,8 +786,12 @@ unsafe fn paint(hw: HWND) {
             let has_unpinned = v.iter().any(|e| !e.pinned);
             let clr_label = winrust_common::t!("Очистить всё", "Clear all", ja: "すべてクリア", pt: "Limpar tudo", zh: "全部清除", es: "Borrar todo", de: "Alle löschen", fr: "Tout effacer", tr: "Hepsini temizle", tw: "全部清除");
             let hot = has_unpinned && hover == Some(Hit::Clear);
-            let cfill = if hot { crate::mix(card_bg, p.text, 0.08) } else { card_bg };
-            draw_card_border(dc, clr_rc, cfill, card_edge, 1, crate::sc(6));
+            if p_acrylic {
+                crate::paint::fill_alpha(dc, clr_rc, wash_c, if hot { 0.14 } else { 0.07 }, crate::sc(6));
+            } else {
+                let cfill = if hot { crate::mix(card_bg, p.text, 0.08) } else { card_bg };
+                draw_card_border(dc, clr_rc, cfill, card_edge, 1, crate::sc(6));
+            }
             SelectObject(dc, f_btn);
             crate::text(dc, clr_label, clr_rc, if has_unpinned { p.text } else { p.dim }, DT_CENTER);
         }
@@ -769,8 +825,16 @@ unsafe fn paint(hw: HWND) {
             let is_sel = i == sel;
             let is_hot = matches!(hover, Some(Hit::Card(j) | Hit::Remove(j) | Hit::Pin(j)) if j == i);
             let bg_c = if is_hot { card_hover } else { card_bg };
-            let (b_col, b_px) = if is_sel { (p.accent, crate::sc(2).max(2)) } else { (card_edge, 1) };
-            draw_card_border(dc, card, bg_c, b_col, b_px, crate::sc(10));
+            if p_acrylic {
+                let a = (if is_sel { 0.11 } else { 0.06 }) + if is_hot { 0.05 } else { 0.0 };
+                crate::paint::fill_alpha(dc, card, wash_c, a, crate::sc(10));
+                if is_sel {
+                    crate::paint::fill_alpha(dc, RECT { left: card.left, top: card.top + crate::sc(10), right: card.left + crate::sc(3), bottom: card.bottom - crate::sc(10) }, p.accent, 0.85, crate::sc(3));
+                }
+            } else {
+                let (b_col, b_px) = if is_sel { (p.accent, crate::sc(2).max(2)) } else { (card_edge, 1) };
+                draw_card_border(dc, card, bg_c, b_col, b_px, crate::sc(10));
+            }
 
             let content_r = RECT {
                 left: card.left + crate::sc(12),

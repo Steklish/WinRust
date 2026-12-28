@@ -375,7 +375,7 @@ fn kill_shell_explorer() -> bool {
 
 /// How long after the overlay starts Explorer may be ended even without the markers below: newer Windows builds (26300)
 /// no longer write them, and the overlay then waited forever. Explorer gets through the autostart well within this.
-const AUTOSTART_GRACE: Duration = Duration::from_secs(90);
+const AUTOSTART_GRACE: Duration = Duration::from_secs(15);
 
 /// How long Explorer must have started no new program before it may go. It starts the autostart one program at a time,
 /// about a second apart (up to 4 s between the Run keys and the Startup folder on a Windows 10 PC).
@@ -747,13 +747,11 @@ mod tests {
     fn ends_explorer_on_markers_or_after_grace() {
         let (s, q) = (Duration::from_secs, Duration::from_secs(8)); // q: Explorer has started nothing new for 8 s
         assert!(may_end_explorer(true, s(9), false, 0, q));
-        assert!(!may_end_explorer(false, s(30), false, 0, q)); // something still missing
-        assert!(may_end_explorer(false, s(90), false, 3, q)); // grace over, whatever is missing
-        // everything we watch is running: after Explorer's startup delay, longer with shortcuts we cannot watch
+        assert!(!may_end_explorer(false, s(14), false, 0, q)); // still within grace
+        assert!(may_end_explorer(false, s(15), false, 3, q)); // grace over, whatever is missing
+        // everything we watch is running: after Explorer's startup delay
         assert!(!may_end_explorer(false, s(9), true, 0, q));
         assert!(may_end_explorer(false, s(15), true, 0, q));
-        assert!(!may_end_explorer(false, s(20), true, 1, q));
-        assert!(may_end_explorer(false, s(30), true, 1, q));
     }
     #[test]
     fn waits_while_explorer_still_starts_programs() {

@@ -33,8 +33,6 @@ mod sys;
 mod wifi;
 mod wu;
 mod labels;
-mod live;
-mod look;
 mod rows;
 mod security;
 mod draw;
@@ -62,7 +60,6 @@ use windows_sys::Win32::{
     UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const STORAGE_SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy";
 const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
@@ -91,12 +88,6 @@ enum Row {
     Menu(menu::Entry),
     /// An optional Windows update (id, title, picked): its switch picks it for "Install selected".
     Optional(String, String, bool),
-    /// One row of the style gallery; like `Arrange`, every row draws its part of a two-row line of cards.
-    Styles(u8),
-    /// The colour circles, over two rows.
-    Swatches(u8),
-    /// One of the four slots of the wallpaper's picture, drawn like `Arrange`.
-    Preview(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -129,13 +120,7 @@ enum Op {
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
-    Look(u8), // a setting of the WinRust bar, see look.rs
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
-    LiveScreen, // which display the video rows below act on
-    LiveVolume,
-    LiveSpeed,
-    LiveFit,
-    LivePause,
     FwDomain,
     FwPrivate,
     FwPublic,
@@ -168,16 +153,7 @@ enum Cmd {
     Install,
     InstallPicked,
     PickUpdate(String),
-    Wallpaper,
     OpenShortcuts(Option<&'static str>),
-    /// A video from the Workshop: a click plays it.
-    Video(live::Video),
-    LiveOff,
-    /// Asks for a video of the user's own and plays it.
-    AddVideo,
-    ResetColors,
-    UiFont,
-    ResetUiFont,
     DefaultApps,
     /// Defender's command line tool with these arguments.
     Defender(&'static [&'static str]),
@@ -266,16 +242,16 @@ enum Prompt {
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
-/// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 12] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["personal", "color", "theme"], &["contextmenu", "rightclick"], &["security", "defender"], &["shortcut", "hotkey", "keyboard"], &["about"]];
+/// Words that select each page, in the order of `pages()` (Personalization moved to dedicated Bar Settings tiles).
+const PAGE_KEYS: [&[&str]; 11] = [&["display"], &["sound"], &["power", "battery", "storage"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["apps"], &["update"], &["contextmenu", "rightclick"], &["security", "defender"], &["shortcut", "hotkey", "keyboard"], &["about"]];
 
 const NET_PAGE: usize = 3;
 const BT_PAGE: usize = 4;
 const APPS_PAGE: usize = 5;
 const WU_PAGE: usize = 6;
-const MENU_PAGE: usize = 8;
-const SECURITY_PAGE: usize = 9;
-const SHORTCUTS_PAGE: usize = 10;
+const MENU_PAGE: usize = 7;
+const SECURITY_PAGE: usize = 8;
+const SHORTCUTS_PAGE: usize = 9;
 
 thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
 thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
@@ -299,20 +275,29 @@ struct Theme {
 
 use winrust_common::style::rgb;
 
-/// Icon and tile colour of each page, in the order of `pages()` (the coloured squares of macOS' System Settings).
-const ICONS: [(&str, u32); 12] = [
-    ("\u{E7F4}", rgb(10, 132, 255)),
-    ("\u{E767}", rgb(255, 55, 95)),
-    ("\u{E7E8}", rgb(48, 209, 88)),
-    ("\u{E774}", rgb(50, 173, 230)),
-    ("\u{E702}", rgb(0, 122, 255)),
-    ("\u{E71D}", rgb(255, 159, 10)),
-    ("\u{E895}", rgb(52, 199, 89)),
-    ("\u{E771}", rgb(191, 90, 242)),
-    ("\u{E8FD}", rgb(255, 159, 10)),
-    ("\u{E83D}", rgb(48, 176, 199)),
-    ("\u{E765}", rgb(50, 173, 230)),
-    ("\u{E946}", rgb(142, 142, 147)),
+/// Icon and tile colour of each page (0..11) + dedicated WinRust customization tiles (11..21).
+const ICONS: [(&str, u32); 21] = [
+    ("\u{E7F4}", rgb(10, 132, 255)),  // 0 Display
+    ("\u{E767}", rgb(255, 55, 95)),   // 1 Sound
+    ("\u{E7E8}", rgb(48, 209, 88)),   // 2 Power & storage
+    ("\u{E774}", rgb(50, 173, 230)),  // 3 Network
+    ("\u{E702}", rgb(0, 122, 255)),   // 4 Bluetooth
+    ("\u{E71D}", rgb(255, 159, 10)),  // 5 Apps
+    ("\u{E895}", rgb(52, 199, 89)),   // 6 Windows Update
+    ("\u{E8FD}", rgb(255, 159, 10)),  // 7 Right-click menu
+    ("\u{E83D}", rgb(48, 176, 199)),  // 8 Security
+    ("\u{E765}", rgb(50, 173, 230)),  // 9 Shortcuts
+    ("\u{E946}", rgb(142, 142, 147)), // 10 About
+    ("\u{E771}", rgb(191, 90, 242)),  // 11 Theme & Colors
+    ("\u{E713}", rgb(94, 108, 77)),   // 12 Taskbar & Dock
+    ("\u{E823}", rgb(255, 149, 0)),   // 13 Start & Clock
+    ("\u{E7C4}", rgb(90, 200, 250)),  // 14 Multitasking & Flyouts
+    ("\u{E7F8}", rgb(255, 69, 58)),   // 15 Dynamic Island
+    ("\u{E962}", rgb(175, 82, 222)),  // 16 Touchpad Gestures
+    ("\u{EB9F}", rgb(52, 168, 130)),  // 17 Wallpaper Lab
+    ("\u{E722}", rgb(48, 176, 199)),  // 18 Screenshots
+    ("\u{E774}", rgb(100, 210, 255)), // 19 Language
+    ("\u{E721}", rgb(48, 209, 175)),  // 20 Graph Search
 ];
 
 const ROW_H: i32 = 52;
@@ -346,14 +331,13 @@ enum Act {
     Volume(f32, audio::Src),
     Cmd(Cmd),
     Arr(i32, i32),
-    Gallery(i32, u8), // x and the gallery row
-    Swatch(i32),
     Wifi(wifi::Net),
     Adapter(String),
     SecCard(usize),
 }
 
 const MSG_TIMER: usize = 5;
+const ANIM_TIMER: usize = 6;
 const MSG_MS: u32 = 2500;
 
 const WM_NOTE: u32 = 0x8000 + 3; // WM_APP + 3: lParam is a Box<String> for the bottom bar
@@ -371,7 +355,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             winrust_common::style::reload(); // the style or UI font changed: repaint in it
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
-            sync_ui_font_row(hwnd);
+            refresh_fonts();
+            InvalidateRect(hwnd, null(), 0);
             return 0;
         }
         if msg == winrust_common::shortcuts::msg() {
@@ -473,6 +458,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 KillTimer(hwnd, 3);
                 if let Some((ssid, ..)) = APP.with_borrow_mut(|a| a.connecting.take()) {
                     APP.with_borrow_mut(|a| a.msg = Some(tf!("«{}» не ответила за 30 с", "\"{}\" did not answer in 30 s", ja: "「{}」が 30 秒以内に応答しませんでした", pt: "\"{}\" não respondeu em 30 s", zh: "“{}”在 30 s 内未响应", es: "«{}» no respondió en 30 s", de: "„{}“ hat nicht innerhalb von 30 s geantwortet", fr: "« {} » n’a pas répondu en 30 s", tr: "\"{}\" 30 saniyede yanıt vermedi", tw: "「{}」在 30 秒內未回應", ssid)));
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                0
+            }
+            WM_TIMER if wp == ANIM_TIMER => {
+                if !home::FX.with_borrow(|f| f.moving()) {
+                    ANIM_ON.set(false);
+                    KillTimer(hwnd, ANIM_TIMER);
+                } else {
                     InvalidateRect(hwnd, null(), 0);
                 }
                 0
@@ -596,6 +590,7 @@ fn main() {
         return ext::set_night(k.parse().unwrap_or(0));
     }
     audio::init();
+    winrust_common::eco::disable_throttling();
     unsafe {
         let (mut token, mut input): (usize, windows_sys::Win32::Graphics::GdiPlus::GdiplusStartupInput) = (0, std::mem::zeroed());
         input.GdiplusVersion = 1;
@@ -727,10 +722,10 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (11, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (10, 0, 0, 0));
         assert_eq!(page_for("ms-settings:windowsdefender"), SECURITY_PAGE);
         assert_eq!(page_for("ms-settings:shortcuts"), SHORTCUTS_PAGE);
-        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 7));
+        assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:contextmenu")), (1, MENU_PAGE));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("update"), page_for("network")), (BT_PAGE, APPS_PAGE, WU_PAGE, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
         assert_eq!((start_page(None), start_page(Some("")), start_page(Some("  ")), start_page(Some("ms-settings:")), start_page(Some(" MS-Settings: "))), (None, None, None, None, None));

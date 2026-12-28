@@ -192,7 +192,14 @@ fn labels(path: &str) -> (String, String) {
     if let Some(id) = apps::id_of(path) {
         return (apps::name_of(path).unwrap_or_else(|| id.to_string()), application());
     }
+    if apps::is_steam_game_url(path) {
+        let name = apps::name_of(path).unwrap_or_else(|| path.to_string());
+        return (name, winrust_common::t!("Игра Steam", "Steam game").to_string());
+    }
     let (dir, file) = path.rsplit_once('\\').unwrap_or(("", path));
+    if file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".url") && path.to_lowercase().contains("\\start menu\\programs\\steam\\") {
+        return (file[..file.len() - 4].to_string(), winrust_common::t!("Игра Steam", "Steam game").to_string());
+    }
     if is_app(path) {
         (file.trim_end_matches(".lnk").trim_end_matches(".LNK").to_string(), application())
     } else {
@@ -458,6 +465,10 @@ unsafe fn open(h: HWND, reveal: bool) {
     }
     if let Some(id) = winrust_common::apps::id_of(&p) {
         return open_app(id.to_string(), p); // no file: nothing to show in a folder, nothing for the recent files
+    }
+    if winrust_common::apps::is_steam_game_url(&p) {
+        open_path(p);
+        return;
     }
     recent::remember(&p); // history of opened files, shown while the search box is empty
     if reveal {
@@ -2095,6 +2106,16 @@ unsafe fn ensure_icons(h: HWND) {
                 PostMessageW(hw as HWND, WM_ICONS, 0, 0);
                 continue;
             }
+            if winrust_common::apps::is_steam_game_url(&p) {
+                let mut fi: SHFILEINFOW = zeroed();
+                if let Some(exe) = winrust_common::apps::steam_exe() {
+                    let sp = wide(&exe.to_string_lossy());
+                    SHGetFileInfoW(sp.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+                }
+                ICONS_DONE.lock().unwrap().push((p, fi.hIcon as isize));
+                PostMessageW(hw as HWND, WM_ICONS, 0, 0);
+                continue;
+            }
             let mut fi: SHFILEINFOW = zeroed();
             let path = wide(&icon_path(&p));
             SHGetFileInfoW(path.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
@@ -2203,6 +2224,17 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     let p = |x: i32| (x as f32 * s).round() as i32;
     SetBkMode(dc, TRANSPARENT as i32);
     fill(dc, 0, 0, w, hgt, c_bg());
+    let to_cref = |c: Rgb| c.0 as u32 | ((c.1 as u32) << 8) | ((c.2 as u32) << 16);
+    let dot_c = winrust_common::screentone::theme_dot_color(to_cref(c_bg()), to_cref(c_text()), style().light());
+    winrust_common::screentone::paint_dc_raw(
+        dc as _,
+        [0, 0, w, hgt],
+        s,
+        dot_c,
+        to_cref(c_accent()),
+        winrust_common::screentone::Shape::Surface,
+        1.0,
+    );
 
     let (rows_top, row_h) = (p(INPUT_H + PAD), ROW_H as f32 * s);
     let nrows = v.rows.len();
@@ -2217,6 +2249,19 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
         round_rect(g, p(PAD + 4) as f32, y + row_h / 2.0 - 10.0 * s, 3.0 * s, 20.0 * s, 1.5 * s, c_accent());
     }
     GdipDeleteGraphics(g);
+    if nrows > 0 && v.purge.is_none() {
+        let y = (rows_top as f32 + v.sel_f * row_h + 2.0 * s).round() as i32;
+        let rh = (row_h - 4.0 * s).round() as i32;
+        winrust_common::screentone::paint_dc_raw(
+            dc as _,
+            [p(PAD), y, w - p(PAD), y + rh],
+            s,
+            to_cref(c_text()),
+            to_cref(c_accent()),
+            winrust_common::screentone::Shape::RightFade,
+            0.66,
+        );
+    }
 
     // input row
     let mid = p(INPUT_H) / 2;

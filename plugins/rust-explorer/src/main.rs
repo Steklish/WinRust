@@ -60,6 +60,8 @@ mod finding;
 mod edits;
 mod clipcue; // the cue on files waiting on the clipboard: cut = dimmed icon, copy = outline (#681)
 mod share;
+mod prefs; // persistent layout, scale, checkbox, and global-synced screentone preferences
+mod addr_complete; // fuzzy path autocomplete, Tab completion, folder tree navigation, and typo autocorrect
 use places::*;
 use desktop::*;
 use listing::*;
@@ -536,7 +538,113 @@ mod sh {
         }
     }
 
-    /// Ok(true) = done, Ok(false) = cancelled in a Shell prompt.
+    /// Saves a screenshot/image from the clipboard into `to` as `Screenshot YYYY-MM-DD HH-MM-SS.png`.
+    /// Returns `Ok(true)` if an image was found and saved, `Ok(false)` if the clipboard has no image.
+    fn paste_clipboard_image(to: &PathBuf) -> Result<bool> {
+        use std::result::Result::Ok as ROk;
+        use windows_sys::Win32::{
+            Foundation::SYSTEMTIME,
+            Graphics::{Gdi::{BITMAPINFO, BITMAPINFOHEADER}, GdiPlus::*},
+            System::{
+                DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW},
+                Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+                SystemInformation::GetLocalTime,
+            },
+        };
+        unsafe {
+            let cf_png = RegisterClipboardFormatW(w!("PNG").as_ptr());
+            let has_png = cf_png != 0 && IsClipboardFormatAvailable(cf_png) != 0;
+            let has_dib = IsClipboardFormatAvailable(8 /* CF_DIB */) != 0;
+            let has_bmp = IsClipboardFormatAvailable(2 /* CF_BITMAP */) != 0;
+            if !has_png && !has_dib && !has_bmp {
+                return ROk(false);
+            }
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return ROk(false); // transiently busy right after screenshot capture; ignore quietly
+            }
+            let mut st: SYSTEMTIME = std::mem::zeroed();
+            GetLocalTime(&mut st);
+            let base = format!("Screenshot {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+            let dst = crate::jobs::free_name(to, &base, false);
+
+            let res: Result<bool> = (|| {
+                if has_png {
+                    let h = GetClipboardData(cf_png);
+                    if !h.is_null() {
+                        let sz = GlobalSize(h);
+                        let p = GlobalLock(h);
+                        if !p.is_null() && sz > 0 {
+                            let bytes = std::slice::from_raw_parts(p as *const u8, sz).to_vec();
+                            GlobalUnlock(h);
+                            std::fs::write(&dst, bytes).map_err(|e| Error::from_hresult(HRESULT::from_win32(e.raw_os_error().unwrap_or(5) as u32)))?;
+                            return ROk(true);
+                        }
+                        if !p.is_null() {
+                            GlobalUnlock(h);
+                        }
+                    }
+                }
+                let mut gp_bmp: *mut GpBitmap = std::ptr::null_mut();
+                if has_dib {
+                    let h = GetClipboardData(8 /* CF_DIB */);
+                    if !h.is_null() {
+                        let sz = GlobalSize(h);
+                        let p = GlobalLock(h);
+                        if !p.is_null() && sz >= std::mem::size_of::<BITMAPINFOHEADER>() {
+                            let bi = p as *const BITMAPINFO;
+                            let hdr = &(*bi).bmiHeader;
+                            let colors = if hdr.biClrUsed != 0 {
+                                hdr.biClrUsed as usize
+                            } else if hdr.biBitCount <= 8 {
+                                1usize << hdr.biBitCount
+                            } else if hdr.biCompression == 3 /* BI_BITFIELDS */ {
+                                3
+                            } else {
+                                0
+                            };
+                            let offset = hdr.biSize as usize + colors * 4;
+                            if offset <= sz {
+                                let bits = (p as *const u8).add(offset) as *mut std::ffi::c_void;
+                                let _ = GdipCreateBitmapFromGdiDib(bi, bits, &mut gp_bmp);
+                            }
+                            GlobalUnlock(h);
+                        } else if !p.is_null() {
+                            GlobalUnlock(h);
+                        }
+                    }
+                }
+                if gp_bmp.is_null() && has_bmp {
+                    let hbmp = GetClipboardData(2 /* CF_BITMAP */);
+                    if !hbmp.is_null() {
+                        let _ = GdipCreateBitmapFromHBITMAP(hbmp as _, std::ptr::null_mut(), &mut gp_bmp);
+                    }
+                }
+                if gp_bmp.is_null() {
+                    return ROk(false);
+                }
+                // Standard GDI+ PNG encoder CLSID: {557CF406-1A04-11D3-9A73-0000F81EF32E}
+                let png_clsid = windows_sys::core::GUID {
+                    data1: 0x557C_F406,
+                    data2: 0x1A04,
+                    data3: 0x11D3,
+                    data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+                };
+                let dst_w: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(dst.as_os_str()).chain([0]).collect();
+                let status = GdipSaveImageToFile(gp_bmp as *mut GpImage, dst_w.as_ptr(), &png_clsid, std::ptr::null());
+                GdipDisposeImage(gp_bmp as *mut GpImage);
+                if status == 0 {
+                    ROk(true)
+                } else {
+                    let _ = std::fs::remove_file(&dst);
+                    ROk(false)
+                }
+            })();
+            CloseClipboard();
+            res
+        }
+    }
+
+    /// Ok(true) = done, Ok(false) = cancelled in a Shell prompt or nothing pastable on clipboard.
     fn paste_data_object(h: HWND, data: &IDataObject, to: &PathBuf) -> Result<bool> {
         unsafe {
             let dest = item(to)?;
@@ -551,7 +659,13 @@ mod sh {
                 drop_onto_folder(h, data, &dest)?;
                 return Ok(true);
             }
-            Err(DV_E_FORMATETC.into())
+            // Screenshots / images copied right after capture have no CF_HDROP: save them as PNG
+            // instead of showing "Invalid FORMATETC structure".
+            if paste_clipboard_image(to)? {
+                return Ok(true);
+            }
+            // Plain text, empty clipboard, or transient screenshot handoff: quietly do nothing.
+            Ok(false)
         }
     }
 
@@ -2725,16 +2839,33 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             WM_GO => {
                 let (edit, list) = ST.with_borrow(|st| (st.edit, st.list));
+                if wp == 27 {
+                    addr_complete::hide();
+                    SetWindowTextW(edit, w(&address_text(&cur_dir())).as_ptr());
+                    SetFocus(list);
+                    return 0;
+                }
                 if wp == 13 {
-                    let mut buf = vec![0u16; GetWindowTextLengthW(edit) as usize + 1];
-                    let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32) as usize;
-                    let text = String::from_utf16_lossy(&buf[..n]);
-                    let text = text.trim().trim_matches('"');
+                    let picked = addr_complete::selected_path();
+                    addr_complete::hide();
+                    let raw_text = if let Some(p) = picked {
+                        p
+                    } else {
+                        let mut buf = vec![0u16; GetWindowTextLengthW(edit) as usize + 1];
+                        let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32) as usize;
+                        String::from_utf16_lossy(&buf[..n])
+                    };
+                    let text = raw_text.trim().trim_matches('"');
                     let query = if ui::asking() { Some(text.trim_start_matches('?')) } else { text.strip_prefix('?') };
                     if let Some(q) = query {
                         if !q.trim().is_empty() { search(h, q.trim()); SetFocus(list); return 0; } // keep the query in the bar
                     } else if is_this_pc_address(text) || text.eq_ignore_ascii_case(pc_label()) {
                         load(h, THIS_PC.into());
+                    } else if let Some((resolved, corrected)) = addr_complete::resolve_fuzzy_path(text) {
+                        open_path(h, resolved.clone());
+                        if corrected {
+                            SetWindowTextW(edit, w(&address_text(&resolved)).as_ptr());
+                        }
                     } else {
                         open_path(h, PathBuf::from(text));
                     }

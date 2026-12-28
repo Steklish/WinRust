@@ -324,11 +324,22 @@ pub(super) unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, 
         }
         return;
     }
-    fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
+    if opt(Opt::NoPowerPill) == 0 {
+        if matches!(opt(Opt::BarAcrylic), 1 | 2) {
+            let wash_c = if style().light() { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+            fill_alpha(dc, pill, wash_c, 0.08, btn_rad(8));
+        } else {
+            let pill_c = if opt(Opt::BarAcrylic) == 3 { 0 } else { mix(pal().bg, pal().hover, 0.6) };
+            if pill_c != 0 {
+                fill(dc, pill, pill_c, btn_rad(8));
+            }
+        }
+    }
+    let btn_bg = if opt(Opt::NoPowerPill) != 0 || opt(Opt::BarAcrylic) != 0 { pal().bg } else { mix(pal().bg, pal().hover, 0.6) };
     SelectObject(dc, f_glyph);
     for (i, &k) in power_keys().iter().enumerate() {
         let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
-        glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
+        glow(dc, k, hot == k, rc, btn_bg, mix(pal().hover, pal().accent, 0.35), btn_rad(8));
         text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", POW_H => hibernate_glyph(), _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
     }
 }
@@ -371,7 +382,7 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
         let slots = lead_keys().iter().filter(|&&x| x == k).count() as i32;
         if slots > 1 {
             let rc = cell(at, slots * (l.bw + l.gap) - l.gap);
-            glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, sc(16));
+            glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, btn_rad(16));
             text(dc, glyph, RECT { right: rc.left + sc(36), ..rc }, pal().dim, DT_CENTER);
             SelectObject(dc, bar_fonts()[0]);
             let at = RECT { left: rc.left + sc(38), right: rc.right - sc(8), ..rc };
@@ -383,7 +394,7 @@ pub(super) unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, c
             continue;
         }
         let rc = cell(at, len);
-        glow(dc, k, hot == k, rc, pal().bg, pal().hover, sc(8));
+        glow(dc, k, hot == k, rc, pal().bg, pal().hover, btn_rad(8));
         text(dc, glyph, rc, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
     }
 }

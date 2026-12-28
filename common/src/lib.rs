@@ -35,6 +35,7 @@ pub mod proc;
 #[cfg(feature = "radios")]
 pub mod radios;
 pub mod reg;
+pub mod screentone;
 pub mod content;
 pub mod extract;
 pub mod search;

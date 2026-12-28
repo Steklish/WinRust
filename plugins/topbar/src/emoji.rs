@@ -329,6 +329,24 @@ unsafe fn paint(hw: HWND) {
     let bg_br = CreateSolidBrush(p.bg);
     FillRect(mem, &rc, bg_br);
     DeleteObject(bg_br as _);
+    if !bits.is_null() && w > 0 && h > 0 {
+        if let Some(cfg) = winrust_common::screentone::config() {
+            GdiFlush();
+            let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+            let dot_c = winrust_common::screentone::theme_dot_color(p.bg, p.text, style().light());
+            winrust_common::screentone::apply_dib(
+                px,
+                w as usize,
+                h as usize,
+                cfg,
+                sc(100) as f32 / 100.0,
+                dot_c,
+                p.accent,
+                winrust_common::screentone::Shape::Surface,
+                1.0,
+            );
+        }
+    }
 
     let f_ui = make_font(sc(12), ui_face(), 400);
     let f_sec = make_font(sc(11), ui_face(), 600);

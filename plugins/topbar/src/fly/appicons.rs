@@ -19,7 +19,16 @@ pub(super) fn icon_worker() -> &'static (Mutex<IconQueue>, Condvar) {
                     q.queued.remove(&it.0);
                     it
                 };
-                let ic = lnk_icon_at(&item.0, item.1);
+                let mut ic = lnk_icon_at(&item.0, item.1);
+                if ic.is_null() {
+                    let s = String::from_utf16_lossy(&item.0);
+                    if winrust_common::apps::is_steam_game_url(s.trim_end_matches('\0'))
+                        && let Some(exe) = winrust_common::apps::steam_exe()
+                    {
+                        let sp = wide(&exe.to_string_lossy());
+                        ic = lnk_icon_at(&sp, item.1);
+                    }
+                }
                 ICON_DONE.lock().unwrap().push((item.0, ic as isize));
                 // Post for every finished icon: a single post that lands on a panel being closed (or is handled while
                 // the panel is not the current one) must not silence the worker for the rest of the session.

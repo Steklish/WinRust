@@ -613,6 +613,26 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
     // the header and the footer go over the grid on their own background: GDI text ignores the clip while GDI+ draws
     fill(dc, 0, 0, w, p(GRID_TOP - 4), bg);
     fill(dc, 0, p(SH - FOOT_H), w, hgt, bg);
+    let to_cref = |c: Rgb| c.0 as u32 | ((c.1 as u32) << 8) | ((c.2 as u32) << 16);
+    let dot_c = winrust_common::screentone::theme_dot_color(to_cref(bg), to_cref(txt), style().light());
+    winrust_common::screentone::paint_dc_raw(
+        dc as _,
+        [0, 0, w, p(GRID_TOP - 4)],
+        scale,
+        dot_c,
+        to_cref(acc),
+        winrust_common::screentone::Shape::Surface,
+        0.95,
+    );
+    winrust_common::screentone::paint_dc_raw(
+        dc as _,
+        [0, p(SH - FOOT_H), w, hgt],
+        scale,
+        dot_c,
+        to_cref(acc),
+        winrust_common::screentone::Shape::Surface,
+        0.90,
+    );
     let mut g: *mut GpGraphics = null_mut();
     GdipCreateFromHDC(dc, &mut g);
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -645,6 +665,17 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32) {
         let r = (l, 130, l + TAB_W, 166);
         let on = tab == i;
         rr(g, r, 18, if on { acc } else if hover == Some(Hit::Tab(i)) { c_sel() } else { c_menu_bg() });
+        if on || hover == Some(Hit::Tab(i)) {
+            winrust_common::screentone::paint_dc_raw(
+                dc as _,
+                [p(r.0), p(r.1), p(r.2), p(r.3)],
+                scale,
+                to_cref(if on { bg } else { txt }),
+                to_cref(acc),
+                winrust_common::screentone::Shape::RightFade,
+                if on { 0.36 } else { 0.32 },
+            );
+        }
         text(dc, fonts[F_BUTTON], if on { bg } else { txt }, rect(r), &format!("{}  {}", names[i as usize], counts[i as usize]), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 

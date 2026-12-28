@@ -7,6 +7,9 @@ use winapi::um::{wingdi::*, winuser::*};
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
+    pub fn from_ref(c: u32) -> Rgb {
+        Rgb((c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8)
+    }
     pub fn c(self) -> u32 {
         self.0 as u32 | (self.1 as u32) << 8 | (self.2 as u32) << 16
     }
@@ -17,7 +20,7 @@ impl Rgb {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
     pub bg: Rgb,       // фон страницы и таблицы
@@ -36,6 +39,43 @@ pub struct Theme {
 }
 
 pub fn theme(dark: bool) -> Theme {
+    // Follow the global WinRust palette (%ProgramData%\WinRust\colors.txt + style.txt) whenever its
+    // light/dark polarity matches the requested mode (or custom colors are active).
+    let st = winrust_common::style::style();
+    let pal = winrust_common::style::pal();
+    let custom = winrust_common::style::custom_colors().is_some();
+    if custom || (!st.light()) == dark {
+        let bg = Rgb::from_ref(pal.bg);
+        let line = Rgb::from_ref(pal.line);
+        let hover = Rgb::from_ref(pal.hover);
+        let active = Rgb::from_ref(pal.active);
+        let accent = Rgb::from_ref(pal.accent);
+        let text = Rgb::from_ref(pal.text);
+        let dim = Rgb::from_ref(pal.dim);
+        let is_dark = (bg.0 as u32 * 299 + bg.1 as u32 * 587 + bg.2 as u32 * 114) < 128_000;
+        let nav = if is_dark { bg.lerp(Rgb(0, 0, 0), 0.16) } else { bg.lerp(line, 0.45) };
+        let panel = if is_dark { active.lerp(text, 0.04) } else { Rgb(255, 255, 255) };
+        let border = line.lerp(text, if is_dark { 0.10 } else { 0.05 });
+        let sel = active.lerp(accent, 0.24);
+        let heat0 = bg.lerp(accent, if is_dark { 0.14 } else { 0.10 });
+        let heat1 = bg.lerp(accent, if is_dark { 0.56 } else { 0.42 });
+        return Theme {
+            dark: is_dark,
+            bg,
+            nav,
+            panel,
+            text,
+            dim,
+            border,
+            sel,
+            hover,
+            accent,
+            heat0,
+            heat1,
+            warn: Rgb::from_ref(winrust_common::style::WARN),
+            bad: Rgb::from_ref(winrust_common::style::BAD),
+        };
+    }
     if dark {
         Theme {
             dark,

@@ -105,14 +105,56 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     let old = SelectObject(dc, bmp);
     let _frame = style().glass().then(|| crate::liquid::frame(dc, bits, cr.right, cr.bottom));
     let _pb = crate::liquid::Span::new("  p-base");
+    let panel_rad = match opt(Opt::PanelRadius) {
+        1 => 0,
+        2 => sc(8),
+        3 => sc(16),
+        4 => sc(24),
+        _ => sc(16),
+    };
+    let panel_acrylic = opt(Opt::PanelAcrylic);
     if style().glass() {
         crate::liquid::base(hw, bits, cr.right, cr.bottom, glass_radius(k), crate::liquid::Mat::Panel, false);
+    } else if matches!(panel_acrylic, 1 | 2) {
+        // Software frosted backdrop (acrylic.rs) instead of SWCA, preserving rounded DWM corners!
+        i18n::style::set_blur_mode(hw, 0, 0, 0);
+        if !super::draw_panel_backdrop(hw, dc, cr.right, cr.bottom) {
+            fill(dc, cr, pal().bg, 0);
+        }
     } else {
-        fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-        fill(dc, inset(cr, 1), pal().bg, sc(16));
+        i18n::style::set_blur_mode(hw, 0, 0, 0);
+        let border_c = match opt(Opt::PanelBorder) {
+            1 => pal().bg, // borderless flat
+            2 => pal().accent,
+            3 => pal().line,
+            4 => mix(pal().bg, pal().text, 0.08),
+            _ if style().light() => mix(pal().bg, pal().dim, 0.3),
+            _ => mix(pal().bg, pal().text, 0.12),
+        };
+        if opt(Opt::PanelBorder) == 1 {
+            fill(dc, cr, pal().bg, panel_rad);
+        } else {
+            fill(dc, cr, border_c, panel_rad);
+            fill(dc, inset(cr, 1), pal().bg, panel_rad);
+        }
+    }
+    if !style().glass() && panel_acrylic == 0 && opt(Opt::PanelNoBackdrop) == 0 {
+        winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0); // the style's pattern; glass has its own surface
     }
     if !style().glass() {
-        winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0); // the style's pattern; glass has its own surface
+        let ir = inset(cr, 1);
+        let dpr = sc(100) as f32 / 100.0;
+        let dot_c = winrust_common::screentone::theme_dot_color(pal().bg, pal().text, style().light());
+        let strength = if matches!(panel_acrylic, 1 | 2) { 0.85 } else { 1.0 };
+        winrust_common::screentone::paint_dc_raw(
+            dc as _,
+            [ir.left, ir.top, ir.right, ir.bottom],
+            dpr,
+            dot_c,
+            pal().accent,
+            winrust_common::screentone::Shape::Surface,
+            strength,
+        );
     }
     drop(_pb);
     let _pc = crate::liquid::Span::new("  p-content");

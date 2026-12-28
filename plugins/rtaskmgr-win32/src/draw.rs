@@ -13,8 +13,17 @@ pub const COL_MIN: f64 = 48.0;
 pub const COL_MAX: f64 = 900.0;
 
 pub fn series_color(i: usize, dark: bool) -> Rgb {
-    let c = [Rgb(10, 132, 255), Rgb(94, 92, 230), Rgb(48, 209, 88), Rgb(255, 159, 10), Rgb(191, 90, 242)][i.min(4)]; // Apple system blue, indigo, green, orange, purple
-    if dark { c } else { c.lerp(Rgb(0, 0, 0), 0.18) }
+    let pal = winrust_common::style::pal();
+    let ac = Rgb::from_ref(pal.accent);
+    let tx = Rgb::from_ref(pal.text);
+    let c = [
+        ac,
+        ac.lerp(tx, 0.35),
+        Rgb::from_ref(winrust_common::style::GOOD).lerp(ac, 0.30),
+        Rgb::from_ref(winrust_common::style::WARN).lerp(ac, 0.35),
+        Rgb::from_ref(winrust_common::style::BAD).lerp(ac, 0.30),
+    ][i.min(4)];
+    if dark { c } else { c.lerp(Rgb(0, 0, 0), 0.14) }
 }
 
 /// Ширина правой подписи в шапке «Производительности»: имя устройства берёт столько, сколько просит, но не отнимает у
@@ -74,6 +83,18 @@ impl App {
     pub fn draw_nav(&self, g: &G, ui: &Ui, lay: &Lay) {
         let th = g.th;
         g.fill(lay.nav, th.nav);
+        unsafe {
+            let dot_c = winrust_common::screentone::theme_dot_color(th.nav.c(), th.text.c(), !th.dark);
+            winrust_common::screentone::paint_dc_raw(
+                g.dc as _,
+                [lay.nav.l, lay.nav.t, lay.nav.r, lay.nav.b],
+                g.s as f32,
+                dot_c,
+                th.accent.c(),
+                winrust_common::screentone::Shape::Surface,
+                0.78,
+            );
+        }
         g.glyph(lay.nav_toggle, '\u{E700}', th.text, false);
         if ui.hit == Hit::NavToggle {
             g.round(lay.nav_toggle.inset(g.px(2.0)), g.px(4.0), Some(th.hover), None);
@@ -84,7 +105,19 @@ impl App {
             let sel = page == ui.page;
             let hov = ui.hit == Hit::Nav(i);
             if sel || hov {
-                g.round(r.inset(g.px(3.0)), g.px(5.0), Some(if sel { th.sel } else { th.hover }), None);
+                let ir_bg = r.inset(g.px(3.0));
+                g.round(ir_bg, g.px(5.0), Some(if sel { th.sel } else { th.hover }), None);
+                unsafe {
+                    winrust_common::screentone::paint_dc_raw(
+                        g.dc as _,
+                        [ir_bg.l, ir_bg.t, ir_bg.r, ir_bg.b],
+                        g.s as f32,
+                        th.text.c(),
+                        th.accent.c(),
+                        winrust_common::screentone::Shape::RightFade,
+                        if sel { 0.68 } else { 0.34 },
+                    );
+                }
             }
             if sel {
                 g.round(R::new(r.l + g.px(3.0), r.t + r.h() / 2 - g.px(8.0), r.l + g.px(6.0), r.t + r.h() / 2 + g.px(8.0)), g.px(2.0), Some(th.accent), None);
@@ -101,6 +134,18 @@ impl App {
     pub fn draw_band(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
         let th = g.th;
         g.fill(lay.band, th.bg);
+        unsafe {
+            let dot_c = winrust_common::screentone::theme_dot_color(th.bg.c(), th.text.c(), !th.dark);
+            winrust_common::screentone::paint_dc_raw(
+                g.dc as _,
+                [lay.band.l, lay.band.t, lay.band.r, lay.band.b],
+                g.s as f32,
+                dot_c,
+                th.accent.c(),
+                winrust_common::screentone::Shape::Surface,
+                0.92,
+            );
+        }
         g.text(lay.title, page_title(ui.page), Font::Title, th.text);
         if ui.page_has_search() {
             g.round(lay.search, g.px(5.0), Some(th.panel), Some(th.border));
@@ -115,7 +160,7 @@ impl App {
             }
             let c = if enabled { th.text } else { th.dim.lerp(th.bg, 0.35) };
             let gr = R::new(r.l + g.px(8.0), r.t, r.l + g.px(30.0), r.b);
-            g.glyph(gr, *glyph, if enabled && *btn == Btn::Efficiency { Rgb(48, 209, 88) } else { c }, true);
+            g.glyph(gr, *glyph, if enabled && *btn == Btn::Efficiency { th.accent } else { c }, true);
             if !label.is_empty() {
                 g.text(R::new(r.l + g.px(32.0), r.t, r.r - g.px(8.0), r.b), label, Font::Ui, c);
             }
@@ -145,7 +190,8 @@ impl App {
             }
             let hov = ui.hit == Hit::Header(i);
             if hov || sort.0 == i {
-                g.fill(cell, if th.dark { th.heat1.lerp(th.bg, 0.45).lerp(fill.unwrap_or(th.bg), 0.5) } else { th.hover });
+                let base = fill.unwrap_or(th.bg);
+                g.fill(cell, if th.dark { base.lerp(th.accent, if sort.0 == i { 0.24 } else { 0.12 }) } else { th.hover });
                 if let Some(f) = fill.filter(|_| sort.0 != i) {
                     g.fill(cell, f.lerp(th.text, 0.06));
                 }
@@ -203,7 +249,21 @@ impl App {
             let selected = ui.sel.as_deref() == Some(row.key.as_str());
             let hovered = matches!(ui.hit, Hit::Row(j) | Hit::Chevron(j) if j == i);
             let base = if selected { th.sel } else if hovered { th.hover } else { th.bg };
-            g.fill(R::new(area.l, y, xs[cols.len()].min(area.r), y + row_h), base);
+            let rr_row = R::new(area.l, y, xs[cols.len()].min(area.r), y + row_h);
+            g.fill(rr_row, base);
+            if selected {
+                unsafe {
+                    winrust_common::screentone::paint_dc_raw(
+                        g.dc as _,
+                        [rr_row.l, rr_row.t, rr_row.r, rr_row.b],
+                        g.s as f32,
+                        th.text.c(),
+                        th.accent.c(),
+                        winrust_common::screentone::Shape::RightFade,
+                        0.55,
+                    );
+                }
+            }
             for (ci, c) in cols.iter().enumerate() {
                 let cell = R::new(xs[ci], y, xs[ci + 1], y + row_h);
                 let mut tc = th.text;

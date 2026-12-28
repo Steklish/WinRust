@@ -1684,7 +1684,12 @@ impl App {
     pub fn refresh_system_theme(&self) {
         // Setting changes can arrive synchronously during another UI operation.
         let (Ok(data), Ok(ui)) = (self.data.try_borrow(), self.ui.try_borrow_mut()) else { return };
-        let changed = follows_changed_theme(data.cfg.theme, ui.th.dark, sys::system_dark);
+        let dark = match data.cfg.theme {
+            0 => false,
+            1 => true,
+            _ => sys::system_dark(),
+        };
+        let changed = follows_changed_theme(data.cfg.theme, ui.th.dark, sys::system_dark) || theme(dark) != ui.th;
         drop(ui);
         drop(data);
         if changed {

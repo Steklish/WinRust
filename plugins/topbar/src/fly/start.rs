@@ -56,12 +56,36 @@ fn fav_full() -> i32 { if fav_show() { FAV_H + FAV_ROW * (fav_rows() - 1) } else
 
 // The macOS style's Start: narrower, rows a little lower, the list led by the recent apps under a caption, and a
 // column of places and tools at its right while nothing is typed.
-/// Start's width in logical px.
-pub(super) fn start_w() -> i32 { if crate::mac() { 500 } else { 560 } }
-/// One row of the list.
-pub(super) fn row_h() -> i32 { if crate::mac() { 36 } else { 40 } }
-/// Start's height below its app list.
-pub(super) fn foot() -> i32 { if crate::mac() { 72 } else { START_FOOT } }
+/// Start's width in logical px (configurable via `StartWidthPx`).
+pub(super) fn start_w() -> i32 {
+    if crate::mac() {
+        return 500;
+    }
+    match crate::opt(crate::Opt::StartWidthPx) {
+        w @ 380..=900 => w as i32,
+        _ => 560,
+    }
+}
+/// One row of the list (configurable via `StartRowHPx`).
+pub(super) fn row_h() -> i32 {
+    if crate::mac() {
+        return 36;
+    }
+    match crate::opt(crate::Opt::StartRowHPx) {
+        h @ 28..=64 => h as i32,
+        _ => 40,
+    }
+}
+/// Start's height below its app list (0-compact when footer is hidden).
+pub(super) fn foot() -> i32 {
+    if crate::mac() {
+        72
+    } else if crate::opt(crate::Opt::StartNoFoot) != 0 {
+        56
+    } else {
+        START_FOOT
+    }
+}
 /// The caption over the list ("Recent", "All apps").
 pub(super) fn cap_h() -> i32 { if crate::mac() && QUERY.with_borrow(|q| q.is_empty()) { CAP_H } else { 0 } }
 const CAP_H: i32 = 26;
@@ -264,7 +288,7 @@ fn favorites_now() -> Vec<usize> {
 
 /// Start's height in logical px: 640, less when that does not fit next to the bar. On 1600x1200 at 175 % (or a bigger
 /// scale) the panel began above the top of the screen and the search field was gone (#474). Never under three rows.
-pub(super) fn start_h() -> i32 {
+pub(super) fn start_h_full() -> i32 {
     let px = match BAR_ROOM.get() { 0 => unsafe { pop_room() }, other => other }; // next to the bar of another monitor: its room
     let room = (px as f32 / SCALE.get()) as i32;
     if crate::mac() {
@@ -274,6 +298,14 @@ pub(super) fn start_h() -> i32 {
         return room.min(top + CAP_H + MAC_ROWS * row_h() + foot()).max(top + CAP_H + row_h() * 3 + foot());
     }
     room.min(640 + fav_h()).max(list_y() + 40 * 3 + START_FOOT)
+}
+
+/// Start's height in logical px; collapses to a sleek search-only bar when `StartCompactSearch != 0` and query is empty.
+pub(super) fn start_h() -> i32 {
+    if !crate::mac() && opt(Opt::StartCompactSearch) != 0 && QUERY.with_borrow(|q| q.is_empty()) {
+        return 76;
+    }
+    start_h_full()
 }
 
 /// App rows that fit in Start; in the grid, the tiles that fit.
@@ -366,6 +398,21 @@ pub fn load_apps() {
                     }
                     out.push(entry);
                 }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("url")) {
+                // Keep Steam game .url shortcuts (they carry each game's real .ico), skip generic web links.
+                if let Ok(text) = std::fs::read_to_string(&p)
+                    && let Some(url) = winrust_common::apps::parse_url_shortcut_target(&text)
+                    && winrust_common::apps::is_steam_game_url(&url)
+                {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                    let entry = AppEntry::new(name, wide(&p.to_string_lossy()), false);
+                    if !entry.lower.contains("uninstall") {
+                        if let Some(time) = e.metadata().and_then(|m| m.created()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+                            born.insert(entry.path_str.clone(), time.as_secs());
+                        }
+                        out.push(entry);
+                    }
+                }
             }
         }
     }
@@ -440,6 +487,15 @@ pub fn load_apps() {
             }
         }
     }
+    // Steam games across every library (including exFAT drives like D:\SteamLibrary that the NTFS indexer skips).
+    let steam_have: HashSet<String> = v.iter().map(|a| a.lower.clone()).collect();
+    for g in winrust_common::apps::steam_games() {
+        if !steam_have.contains(&g.name.to_lowercase()) {
+            let mut entry = AppEntry::new(g.name, wide(&g.row), false);
+            entry.group = Some("Steam".to_string());
+            v.push(entry);
+        }
+    }
     // the classic panels Windows' own search finds and neither list above has (#307)
     let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     for (name, file) in [
@@ -464,6 +520,12 @@ pub fn load_apps() {
                 id.to_lowercase()
             } else if shortcut {
                 links.get(&a.path).map(|v| v.0.clone()).unwrap_or_default()
+            } else if a.path_str.to_ascii_lowercase().ends_with(".url") {
+                std::fs::read_to_string(&a.path_str)
+                    .ok()
+                    .and_then(|t| winrust_common::apps::parse_url_shortcut_target(&t))
+                    .map(|u| u.to_lowercase())
+                    .unwrap_or_else(|| a.path_str.to_lowercase())
             } else {
                 a.path_str.to_lowercase()
             };
@@ -549,6 +611,9 @@ pub(super) fn shown_like_windows(folder: Option<&str>, name: &str, target: &str,
         return Shown::No;
     }
     let t = target.trim_matches('"');
+    if t.starts_with("steam://") {
+        return Shown::App;
+    }
     let file = t.rsplit(['\\', '/']).next().unwrap_or(t);
     let doc = file.rsplit_once('.').is_some_and(|(_, ext)| NOT_APPS.contains(&ext));
     if t.starts_with("http://") || t.starts_with("https://") || doc || file.starts_with("unins") {
@@ -835,7 +900,7 @@ pub(super) unsafe fn note_windows_recent_launch(app: &AppEntry) {
 
 fn windows_recent_candidate(app: &AppEntry) -> bool {
     let p = app.path_str.to_ascii_lowercase();
-    !app.is_group && (app.is_store || p.ends_with(".exe") || p.ends_with(".lnk") || p.ends_with(".appref-ms"))
+    !app.is_group && (app.is_store || p.ends_with(".exe") || p.ends_with(".lnk") || p.ends_with(".url") || p.starts_with("steam://") || p.ends_with(".appref-ms"))
 }
 
 fn select_windows_recent(history: &[String], eligible: impl Fn(&str) -> Option<usize>) -> Vec<usize> {
@@ -919,6 +984,43 @@ pub(super) fn filtered() -> Vec<usize> {
     let kept = |from: usize, to: usize| keep[from.min(keep.len())..to.min(keep.len())].iter().filter(|k| **k).count();
     SEG.set(Seg { at: kept(0, seg.at), n: kept(seg.at, seg.at + seg.n), new: kept(seg.at, seg.at + seg.new) });
     all.into_iter().zip(keep).filter(|k| k.1).map(|k| k.0).collect()
+}
+
+/// Best typo suggestion `(corrected_word, app_display_name)` when the query has no direct matches.
+pub(super) fn search_suggestion() -> Option<(String, String)> {
+    let q = QUERY.with_borrow(|q| q.trim().to_string());
+    if q.chars().count() < 2 {
+        return None;
+    }
+    let (filtered, _) = filtered_all();
+    if !filtered.is_empty() {
+        return None;
+    }
+    let apps = lock_apps();
+    winrust_common::usage::with(|usage_map| {
+        let iter = apps
+            .iter()
+            .filter(|a| !a.is_group)
+            .map(|a| (a.name.as_str(), a.lower.as_str(), usage_map.get(&a.lower).copied().unwrap_or(0)));
+        winrust_common::apps::best_typo_suggestion(&q, iter)
+            .map(|(display, word, _)| (word, display.to_string()))
+    })
+}
+
+/// Launches the app suggested by `search_suggestion()` (if any) directly.
+pub(super) unsafe fn launch_suggested() -> bool {
+    let Some((_, app_name)) = search_suggestion() else { return false };
+    let app = lock_apps()
+        .iter()
+        .find(|a| !a.is_group && a.name == app_name)
+        .cloned();
+    let Some(app) = app else { return false };
+    note_windows_recent_launch(&app);
+    if app.is_store {
+        crate::bump_name(&app.name);
+    }
+    super::open(&app.path);
+    true
 }
 
 /// The list as WinRust shows it: what matches the typed text, or the pinned apps and then the rest.

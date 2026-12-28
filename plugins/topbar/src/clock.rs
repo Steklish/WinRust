@@ -13,10 +13,37 @@ thread_local! {
 }
 
 pub(super) unsafe fn clock_texts() -> (String, String) {
-    let (off, h24) = clock_prefs();
+    let (off, h24_pref) = clock_prefs();
+    let h24 = match opt(Opt::Clock24h) {
+        1 => true,
+        2 => false,
+        _ => h24_pref.unwrap_or(off.is_some()),
+    };
     let t = display_now();
-    let seconds = if mac() { i18n::style::glass_cfg().seconds } else { SHOW_SECONDS.get() };
-    clock_texts_for(&t, 0x0400, h24.unwrap_or(off.is_some()), seconds)
+    let fmt = opt(Opt::ClockFormat);
+    let seconds = if fmt == 2 { true } else if mac() { i18n::style::glass_cfg().seconds } else { SHOW_SECONDS.get() };
+    let (tm, dt) = clock_texts_styled(&t, 0x0400, h24, seconds, opt(Opt::ClockDateStyle), opt(Opt::ClockWeekday));
+    if fmt == 1 {
+        (tm, String::new())
+    } else if opt(Opt::ClockLayout) == 1 && !dt.is_empty() {
+        let sep = match opt(Opt::ClockSep) {
+            1 => " · ",
+            2 => " — ",
+            3 => " | ",
+            _ => "  ",
+        };
+        (format!("{tm}{sep}{dt}"), String::new())
+    } else {
+        (tm, dt)
+    }
+}
+
+pub(super) fn clock_color() -> u32 {
+    match opt(Opt::ClockColor) {
+        1 => pal().accent,
+        2 => pal().dim,
+        _ => pal().text,
+    }
 }
 
 pub(super) fn toggle_seconds() {
@@ -37,14 +64,19 @@ pub(super) unsafe fn clock_texts_of(locale: u32, seconds: bool) -> (String, Stri
 
 // Painting and measuring the bars use the same date on every tick, even with seconds on.
 thread_local! {
-    static CLOCK_DATE: RefCell<Option<((u32, u16, u16, u16), String)>> = const { RefCell::new(None) };
+    static CLOCK_DATE: RefCell<Option<((u32, u16, u16, u16, u32, u32), String)>> = const { RefCell::new(None) };
 }
 
 pub(super) fn clear_clock_date() { CLOCK_DATE.with_borrow_mut(|last| *last = None); }
 
 /// Time and date of a SYSTEMTIME; `h24` formats the time as HH:mm, whatever the locale's short time looks like.
 /// `secs` adds the seconds for either bar style.
+#[cfg(test)]
 pub(super) unsafe fn clock_texts_for(t: &SYSTEMTIME, locale: u32, h24: bool, secs: bool) -> (String, String) {
+    clock_texts_styled(t, locale, h24, secs, 0, 0)
+}
+
+pub(super) unsafe fn clock_texts_styled(t: &SYSTEMTIME, locale: u32, h24: bool, secs: bool, date_style: u32, weekday: u32) -> (String, String) {
     let time = if h24 {
         if secs { format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond) } else { format!("{:02}:{:02}", t.wHour, t.wMinute) }
     } else {
@@ -53,14 +85,32 @@ pub(super) unsafe fn clock_texts_for(t: &SYSTEMTIME, locale: u32, h24: bool, sec
         String::from_utf16_lossy(&a[..n])
     };
     let date = CLOCK_DATE.with_borrow_mut(|last| {
-        let key = (locale, t.wYear, t.wMonth, t.wDay);
+        let key = (locale, t.wYear, t.wMonth, t.wDay, date_style, weekday);
         if let Some((_, text)) = last.as_ref().filter(|(day, _)| *day == key) {
             return text.clone();
         }
-        let mut b = [0u16; 40];
-        let m = GetDateFormatW(locale, 1, t, null(), b.as_mut_ptr(), 40); // DATE_SHORTDATE
-        if m <= 1 { return String::new(); }
-        let text = String::from_utf16_lossy(&b[..m as usize - 1]);
+        let mut b = [0u16; 64];
+        let fmt_w = match date_style {
+            1 => Some(wide("dd.MM.yyyy")),
+            2 => Some(wide("d MMM")),
+            3 => Some(wide("yyyy-MM-dd")),
+            4 => Some(wide("MM/dd")),
+            _ => None,
+        };
+        let m = match &fmt_w {
+            Some(f) => GetDateFormatW(locale, 0, t, f.as_ptr(), b.as_mut_ptr(), 64),
+            None => GetDateFormatW(locale, 1, t, null(), b.as_mut_ptr(), 64), // DATE_SHORTDATE
+        };
+        let mut text = if m > 1 { String::from_utf16_lossy(&b[..m as usize - 1]) } else { String::new() };
+        if weekday == 1 || weekday == 2 {
+            let wf = wide(if weekday == 2 { "dddd" } else { "ddd" });
+            let mut wb = [0u16; 32];
+            let wm = GetDateFormatW(locale, 0, t, wf.as_ptr(), wb.as_mut_ptr(), 32);
+            if wm > 1 {
+                let wtxt = String::from_utf16_lossy(&wb[..wm as usize - 1]);
+                text = if text.is_empty() { wtxt } else { format!("{wtxt} {text}") };
+            }
+        }
         *last = Some((key, text.clone()));
         text
     });

@@ -6,9 +6,28 @@ use super::*;
 
 pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_gs: HFONT, f_tiny: HFONT) {
     let card = card();
+    let glass = matches!(opt(Opt::PanelAcrylic), 1 | 2);
+    let wash_c = if style().light() { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| {
+        if glass {
+            if hot(a) {
+                crate::paint::fill_alpha(dc, rc, wash_c, 0.08, rad);
+            }
+        } else {
+            glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+        }
+    };
+    let glass_card = |rc: RECT, rad: i32, active: bool, hovered: bool| {
+        if active {
+            crate::paint::fill_alpha(dc, rc, pal().accent, if hovered { 0.28 } else { 0.22 }, rad);
+            crate::paint::stroke_alpha(dc, rc, pal().accent, if hovered { 0.55 } else { 0.42 }, rad, 1.0);
+        } else {
+            crate::paint::fill_alpha(dc, rc, wash_c, if hovered { 0.115 } else { 0.065 }, rad);
+            crate::paint::stroke_alpha(dc, rc, wash_c, if hovered { 0.18 } else { 0.10 }, rad, 1.0);
+        }
+    };
     let (vol, muted) = VOL.get();
         let rs = rects(k);
         let (q, states, tiles) = tile_faces();
@@ -24,16 +43,30 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
             let full = r(tl, tt, tl + TILE_W, tt + TILE_H);
             if lifted == Some(i) {
                 // lifted off the grid: a soft shadow under it
-                fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
+                if glass {
+                    crate::paint::fill_alpha(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, 0, if style().light() { 0.14 } else { 0.40 }, sc(20));
+                } else {
+                    fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
+                }
             }
             let on = states[i];
             // the whole tile takes a hint of the accent when the switch is on, and its edge follows suit
             let base = if on { mix(card, pal().accent, 0.2) } else { card };
-            panel(dc, full, base, if on { mix(base, pal().accent, 0.6) } else { edge(base) }, sc(20));
-            g(Act::Tile(i as u8), inset(full, 2), base, mix(base, pal().text, 0.05), sc(18));
+            if glass {
+                glass_card(full, sc(20), on, hot(Act::Tile(i as u8)));
+            } else {
+                panel(dc, full, base, if on { mix(base, pal().accent, 0.6) } else { edge(base) }, sc(20));
+                g(Act::Tile(i as u8), inset(full, 2), base, mix(base, pal().text, 0.05), sc(18));
+            }
             // the round icon badge: lit in the accent when on
             let badge = r(tl + 10, tt + 10, tl + 44, tt + 44);
-            fill(dc, badge, if on { pal().accent } else { mix(base, pal().text, 0.12) }, sc(34));
+            if on {
+                fill(dc, badge, pal().accent, sc(34));
+            } else if glass {
+                crate::paint::fill_alpha(dc, badge, wash_c, 0.11, sc(34));
+            } else {
+                fill(dc, badge, mix(base, pal().text, 0.12), sc(34));
+            }
             let ink = if on { on_accent() } else { pal().text };
             if i == 0 {
                 // the same arcs as the bar: lit by the signal, a cross when not connected
@@ -46,14 +79,22 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
                 // the corner button is quiet until the pointer is on it
                 let mr = r(tl + 66, tt + 8, tl + 96, tt + 38);
                 if over == Some(m) {
-                    g(m, mr, base, mix(base, pal().text, 0.12), sc(28));
+                    if glass {
+                        crate::paint::fill_alpha(dc, mr, wash_c, 0.12, sc(28));
+                    } else {
+                        g(m, mr, base, mix(base, pal().text, 0.12), sc(28));
+                    }
                 }
                 SelectObject(dc, f_gs);
                 text(dc, "\u{E76C}", mr, if over == Some(m) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
             }
             if let Some((qr, qa)) = vpn_quit_rect(i as u8).filter(|_| lifted != Some(i)) {
                 if over == Some(qa) {
-                    g(qa, qr, base, mix(base, pal().text, 0.12), sc(22));
+                    if glass {
+                        crate::paint::fill_alpha(dc, qr, wash_c, 0.12, sc(22));
+                    } else {
+                        g(qa, qr, base, mix(base, pal().text, 0.12), sc(22));
+                    }
                 }
                 SelectObject(dc, f_gs);
                 text(dc, "\u{E711}", qr, if over == Some(qa) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
@@ -68,7 +109,12 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         // sliders sit together on one card
         let n = sliders();
         let sl = sl_top();
-        panel(dc, r(16, sl - 4, w - 16, sl + 4 + 44 * n + OUTPUT_H), card, edge(card), sc(24));
+        let sl_rc = r(16, sl - 4, w - 16, sl + 4 + 44 * n + OUTPUT_H);
+        if glass {
+            glass_card(sl_rc, sc(24), false, false);
+        } else {
+            panel(dc, sl_rc, card, edge(card), sc(24));
+        }
         let mut y = sl;
         let b = BRIGHT.get();
         if b >= 0 {
@@ -82,7 +128,7 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         }
         g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
         SelectObject(dc, f_glyph);
-        text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+        text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { crate::mute_icon_color() } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
         let vrc = rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
         let vpct = if muted { 0 } else { vol.max(0) };
         track(dc, vrc, vpct as f32 / 100.0);
@@ -106,7 +152,11 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         text(dc, "\u{E76C}", RECT { left: row.right - sc(36), ..row }, pal().dim, DT_CENTER);
         // the player: what plays now, previous / play-pause / next
         let mc = media_card(w);
-        panel(dc, mc, card, edge(card), sc(24));
+        if glass {
+            glass_card(mc, sc(24), false, false);
+        } else {
+            panel(dc, mc, card, edge(card), sc(24));
+        }
         let m = crate::quick::MEDIA.lock().unwrap().clone();
         let tr = RECT { left: mc.left + sc(16), top: mc.top + sc(9), right: mc.right - sc(16 + 40 * 3 + 4), bottom: mc.top + sc(29) };
         SelectObject(dc, f_semi);
@@ -145,16 +195,29 @@ pub(super) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT,
         let (pct, ac) = BAT.get();
         if pct >= 0 {
             let pill = r(16, h - 48, 102, h - 12);
-            panel(dc, pill, card, edge(card), sc(36));
+            if glass {
+                glass_card(pill, sc(36), false, false);
+            } else {
+                panel(dc, pill, card, edge(card), sc(36));
+            }
             SelectObject(dc, f_glyph);
-            text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), if ac { GOOD } else if pct <= 15 { BAD } else { pal().text }, DT_CENTER);
+            text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), crate::battery_icon_color(pct, ac), DT_CENTER);
             SelectObject(dc, f_semi);
             text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
         let gear = r(w - 54, h - 50, w - 14, h - 10);
         let hg = over == Some(Act::Settings("ms-settings:"));
-        panel(dc, gear, card, edge(card), sc(40));
-        g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
+        if glass {
+            if hg {
+                crate::paint::fill_alpha(dc, gear, pal().accent, 0.22, sc(40));
+                crate::paint::stroke_alpha(dc, gear, pal().accent, 0.48, sc(40), 1.0);
+            } else {
+                glass_card(gear, sc(40), false, false);
+            }
+        } else {
+            panel(dc, gear, card, edge(card), sc(40));
+            g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
+        }
         SelectObject(dc, f_glyph);
         text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
 }
@@ -876,19 +939,62 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     let q = QUERY.with_borrow(|q| q.clone());
 
     // Search bar
-    surface(dc, r(20, 20, w - 20, 56), card, sc(36));
+    let p_acrylic = matches!(opt(Opt::PanelAcrylic), 1 | 2);
+    let alpha_hover = p_acrylic || winrust_common::screentone::config().is_some();
+    let wash_c = if style().light() { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+    let search_rad = match opt(Opt::StartSearchStyle) {
+        1 => sc(10),
+        2 => 0,
+        3 => sc(10),
+        _ => sc(36),
+    };
+    if p_acrylic {
+        crate::paint::fill_alpha(dc, r(20, 20, w - 20, 56), wash_c, 0.08, search_rad);
+    } else if opt(Opt::StartSearchStyle) == 3 {
+        fill(dc, r(20, 20, w - 20, 56), mix(card, pal().text, 0.04), search_rad);
+    } else {
+        surface(dc, r(20, 20, w - 20, 56), card, search_rad);
+    }
     SelectObject(dc, f_glyph);
     text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
     SelectObject(dc, f_txt);
-    let field = r(64, 20, w - 64, 56);
+    let field = r(64, 20, w - if opt(Opt::StartNoKbd) != 0 { 28 } else { 64 }, 56);
+    let typo_sugg = if !q.is_empty() { search_suggestion() } else { None };
     if !ime::paint(dc, &q, field) {
         text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式"), field, pal().dim, DT_LEFT);
+    } else if typo_sugg.is_some() {
+        // Mark misspelled query with a crisp dotted red spellcheck underline
+        let tw = winrust_common::dwrite::measure_text(dc, &q, 0, DT_SINGLELINE | DT_NOPREFIX).0.min(field.right - field.left);
+        let uy = field.bottom - sc(9);
+        let step = sc(4).max(2);
+        let dot_w = sc(2).max(1);
+        let err_c = rgb(224, 82, 82);
+        let mut ux = field.left;
+        let end_x = field.left + tw;
+        while ux < end_x {
+            fill(dc, RECT { left: ux, top: uy, right: (ux + dot_w).min(end_x), bottom: uy + sc(2).max(1) }, err_c, 0);
+            ux += step;
+        }
     }
-    let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
-    g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
-    SelectObject(dc, f_glyph);
-    text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
-    SelectObject(dc, f_txt);
+    if opt(Opt::StartNoKbd) == 0 {
+        let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
+        if alpha_hover {
+            let kt = hv(kr.top * 4096 + kr.left + 1_000_000, hot(ka));
+            if kt > 0.01 {
+                crate::paint::fill_alpha(dc, kr, wash_c, kt * 0.12, sc(14));
+            }
+        } else {
+            g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
+        }
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
+        SelectObject(dc, f_txt);
+    }
+
+    // Compact search-only mode: hide headers, pins, app list, and footer until the user starts typing.
+    if !crate::mac() && opt(Opt::StartCompactSearch) != 0 && q.is_empty() {
+        return;
+    }
 
     // Optional mod store banner
     if store_on() {
@@ -926,6 +1032,25 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
             text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有", es: "Todavía no hay nada aquí", de: "Hier ist noch nichts", fr: "Rien pour le moment", tr: "Şimdilik burada bir şey yok", tw: "這裡還沒有任何項目"), r(24, vp_top + START_HEADER_H, w - 24, vp_top + START_HEADER_H + 30), pal().text, DT_LEFT);
             text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加", es: "Arrastra una aplicación o un archivo al botón Inicio para agregarlo", de: "Ziehen Sie eine App oder Datei auf die Start-Schaltfläche, um sie hinzuzufügen", fr: "Faites glisser une application ou un fichier sur le bouton Démarrer pour l’ajouter", tr: "Eklemek için bir uygulamayı veya dosyayı Başlat düğmesine sürükle", tw: "將應用程式或檔案拖曳到「開始」按鈕即可新增"), r(24, vp_top + START_HEADER_H + 30, w - 24, vp_top + START_HEADER_H + 58), pal().dim, DT_LEFT);
             text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单", es: "O busca una aplicación y haz clic derecho → Agregar a Inicio", de: "Oder suchen Sie eine App und klicken Sie mit der rechten Maustaste darauf → Zu Start hinzufügen", fr: "Ou recherchez une application et faites un clic droit dessus → Ajouter à Démarrer", tr: "Ya da uygulamayı ara ve sağ tıkla → Başlat'a ekle", tw: "或搜尋應用程式並按一下右鍵 → 新增至「開始」"), r(24, vp_top + START_HEADER_H + 58, w - 24, vp_top + START_HEADER_H + 86), pal().dim, DT_LEFT);
+        } else if let Some((ref word, ref app_name)) = typo_sugg {
+            let sr = r(20, vp_top + 6, w - 20, vp_top + 44);
+            let is_hot = over == Some(Act::ApplySuggestion);
+            if p_acrylic {
+                crate::paint::fill_alpha(dc, sr, pal().accent, if is_hot { 0.24 } else { 0.14 }, sc(10));
+            } else {
+                fill(dc, sr, mix(card, pal().accent, if is_hot { 0.26 } else { 0.14 }), sc(10));
+            }
+            fill(dc, RECT { left: sr.left, top: sr.top + sc(8), right: sr.left + sc(3), bottom: sr.bottom - sc(8) }, pal().accent, sc(3));
+            let label = if app_name.eq_ignore_ascii_case(word) {
+                format!("Did you mean: {word}?")
+            } else {
+                format!("Did you mean: {word}?  ({app_name})")
+            };
+            SelectObject(dc, f_semi);
+            text(dc, &label, RECT { left: sr.left + sc(14), right: sr.right - sc(106), ..sr }, pal().text, DT_LEFT);
+            SelectObject(dc, f_small);
+            text(dc, "Tab fix · ↵ open", RECT { left: sr.right - sc(102), right: sr.right - sc(12), ..sr }, pal().accent, DT_RIGHT);
+            SelectObject(dc, f_txt);
         } else {
             text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用", es: "No se encontraron aplicaciones", de: "Keine Apps gefunden", fr: "Aucune application trouvée", tr: "Uygulama bulunamadı", tw: "找不到應用程式"), r(24, vp_top, w - 24, vp_top + 40), pal().dim, DT_LEFT);
         }
@@ -943,6 +1068,9 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                 }
             }
             StartNode::LetterHeader { label, top, bottom } => {
+                if opt(Opt::StartNoHeaders) != 0 {
+                    continue;
+                }
                 let rc = start_node_rect(24, *top, w - 24, *bottom, sy);
                 if rc.bottom > sc(vp_top) && rc.top < sc(vp_bot) {
                     SelectObject(dc, f_label);
@@ -970,13 +1098,25 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     _ => 0.0,
                 };
                 let sel = *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
-                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
-                if pulse > 0.0 || sel {
-                    BUSY.set(BUSY.get() || pulse > 0.0);
-                    fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
-                }
                 let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
-                glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                if alpha_hover {
+                    let th = hv(2_000_000 + *idx as i32, is_hot);
+                    let a = (if sel { 0.10 } else { 0.0 } + th * 0.09).clamp(0.0, 0.24);
+                    if a > 0.005 {
+                        crate::paint::fill_alpha(dc, box_rc, wash_c, a, sc(8));
+                    }
+                    if pulse > 0.0 {
+                        BUSY.set(true);
+                        crate::paint::fill_alpha(dc, box_rc, pal().accent, 0.35 * pulse, sc(8));
+                    }
+                } else {
+                    let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                    if pulse > 0.0 || sel {
+                        BUSY.set(BUSY.get() || pulse > 0.0);
+                        fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
+                    }
+                    glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                }
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
@@ -991,15 +1131,30 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                 });
                 let sel = (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
-                let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
-                if pulse > 0.0 || sel {
-                    BUSY.set(BUSY.get() || pulse > 0.0);
-                    fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
-                }
                 let is_hot = !drag_on && over == Some(Act::App(*idx));
-                glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
-                if sel && !*tile {
-                    fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                if alpha_hover {
+                    let th = hv(3_000_000 + *idx as i32, is_hot);
+                    let a = (if sel { 0.10 } else { 0.0 } + th * 0.09).clamp(0.0, 0.24);
+                    if a > 0.005 {
+                        crate::paint::fill_alpha(dc, box_rc, wash_c, a, sc(8));
+                    }
+                    if pulse > 0.0 {
+                        BUSY.set(true);
+                        crate::paint::fill_alpha(dc, box_rc, pal().accent, 0.35 * pulse, sc(8));
+                    }
+                    if sel && !*tile {
+                        crate::paint::fill_alpha(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, 0.85, sc(3));
+                    }
+                } else {
+                    let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
+                    if pulse > 0.0 || sel {
+                        BUSY.set(BUSY.get() || pulse > 0.0);
+                        fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
+                    }
+                    glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                    if sel && !*tile {
+                        fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                    }
                 }
                 let folder = app.path_str.strip_prefix(GROUP);
                 if folder.is_some() {
@@ -1022,7 +1177,13 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                 }
                 text(dc, &app.name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                 SelectObject(dc, f_small);
-                let kind = if sel && !q.is_empty() { "Enter ↵" } else if app.is_store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式") } else { "" };
+                let kind = if sel && !q.is_empty() {
+                    "Enter ↵"
+                } else if app.is_store && opt(Opt::StartNoBadges) == 0 {
+                    t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用", es: "Aplicación", fr: "Application", tr: "Uygulama", tw: "應用程式")
+                } else {
+                    ""
+                };
                 text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                 SelectObject(dc, f_txt);
             }
@@ -1036,7 +1197,9 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     }
 
     RestoreDC(dc, saved);
-    draw_start_footer(dc, w, h, f_glyph, f_small, over);
+    if opt(Opt::StartNoFoot) == 0 {
+        draw_start_footer(dc, w, h, f_glyph, f_small, over);
+    }
 
     if q.is_empty() {
         paint_open_group(dc, w, h, &apps, card, f_small, f_txt, f_title, px, active_drag);

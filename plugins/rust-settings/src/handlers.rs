@@ -52,7 +52,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             } else if a.page == SECURITY_PAGE && security::is_home() {
                 security::card_at(rc.right, a.dpi, a.scroll, x, y)
             } else {
-                a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_) | Row::Styles(_) | Row::Swatches(_) | Row::Preview(_))))
+                a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Header(_) | Row::Arrange(_))))
             };
             if a.home && now.is_some() {
                 a.focus = None; // the pointer takes over from the arrow keys
@@ -120,16 +120,6 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 }));
                 run_cmd(hwnd, &label.unwrap_or_default(), cmd);
             }
-            Some(Act::Gallery(x, slot)) => {
-                let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
-                look::pick_style(x, l, r, slot);
-                InvalidateRect(hwnd, null(), 0);
-            }
-            Some(Act::Swatch(x)) => {
-                let (l, r) = col(rc.right, APP.with_borrow(|a| a.dpi));
-                look::pick_color(hwnd, x, l, r);
-                InvalidateRect(hwnd, null(), 0);
-            }
             Some(Act::Arr(x, y)) => {
                 let started = APP.with_borrow_mut(|a| {
                     let bx = arr_box(a, rc.right)?;
@@ -145,12 +135,8 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
             }
             Some(Act::Home) => go_home(hwnd),
             Some(Act::Flip(k, n, v)) => {
-                if sys::set_hkcu_dword(k, n, v) {
-                    if k == PERSONALIZE {
-                        sys::announce_theme();
-                    } else if k == ext::INET {
-                        ext::proxy_changed();
-                    }
+                if sys::set_hkcu_dword(k, n, v) && k == ext::INET {
+                    ext::proxy_changed();
                 }
             }
             Some(Act::Menu(clsid, on)) => {
@@ -215,7 +201,7 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
                 let open = APP.with_borrow_mut(|a| {
-                    let (n, cols) = (a.pages.len(), home::columns(rc.right, a.dpi));
+                    let (n, cols) = (home_count(a), home::columns(rc.right, a.dpi));
                     let Some(at) = a.focus else {
                         a.focus = Some(a.page); // the first key only shows where the focus is
                         return matches!(k, VK_RETURN | VK_SPACE).then_some(a.page);

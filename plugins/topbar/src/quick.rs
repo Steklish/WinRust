@@ -98,6 +98,15 @@ pub fn has_wifi() -> bool {
     wifi_available(crate::wlan_present(), WIFI_RADIO.load(Relaxed))
 }
 
+/// Whether the Wi-Fi radio itself is switched on (`Some(true)` even while connecting / not yet connected).
+pub fn wifi_on() -> Option<bool> {
+    match WIFI_RADIO.load(Relaxed) {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    }
+}
+
 pub fn has_bluetooth() -> bool {
     bluetooth_available(BT.load(Relaxed))
 }
@@ -136,6 +145,7 @@ pub fn set(air: bool, on: bool) {
 /// Switches Wi-Fi through Windows' radio manager, like Settings does: the WLAN API alone cannot turn on a radio that airplane
 /// mode or Settings switched off ("Wi-Fi is locked"). `fallback` runs when there is no Wi-Fi radio to ask or it refuses.
 pub fn set_wifi(on: bool, fallback: impl FnOnce() + Send + 'static) {
+    WIFI_RADIO.store(on as i8, Relaxed); // reflect the click immediately; refresh() reconciles it
     std::thread::spawn(move || {
         let state = if on { RadioState::On } else { RadioState::Off };
         if switch(radios().iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::WiFi)), state) != Some(true) {

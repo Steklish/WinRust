@@ -1,4 +1,5 @@
 //! rust-explorer: the desktop: icon options and its background menu.
+#![allow(unsafe_op_in_unsafe_fn)]
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
@@ -253,6 +254,14 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         menu::sep(sort);
         menu::item(sort, 14, "\u{E8B7}", t!("Папки сверху", "Folders first", ja: "フォルダーを先頭に表示", pt: "Pastas primeiro", zh: "文件夹优先", es: "Carpetas primero", de: "Ordner zuerst", fr: "Dossiers en premier", tr: "Önce klasörler", tw: "資料夾優先"), !mixed_marker().exists());
         menu::submenu(m, "\u{E8CB}", t!("Сортировка", "Sort by", ja: "並べ替え", pt: "Classificar por", zh: "排序方式", es: "Ordenar por", de: "Sortieren nach", fr: "Trier par", tr: "Sırala", tw: "排序方式"), sort);
+        // Selection submenu (fixes discoverability of multi-select without hunting for Ctrl)
+        let sel_m = CreatePopupMenu();
+        menu::item(sel_m, 60, "\u{E8B3}", t!("Выделить всё\tCtrl+A", "Select all\tCtrl+A"), false);
+        menu::item(sel_m, 61, "\u{E8AB}", t!("Инвертировать выделение", "Invert selection"), false);
+        menu::item(sel_m, 62, "\u{E711}", t!("Снять выделение\tEsc", "Select none\tEsc"), false);
+        menu::submenu(m, "\u{E762}", t!("Выделение", "Select"), sel_m);
+        // View & Layout customization submenu (density, icon size, scale, checkboxes, screentone)
+        menu::submenu(m, "\u{E890}", t!("Вид и масштаб", "View & Layout"), build_view_layout_submenu());
         menu::item(m, 15, "\u{E91B}", t!("Предпросмотр при наведении", "Preview on hover", ja: "ポイントしてプレビュー", pt: "Pré-visualizar ao passar o mouse", zh: "悬停预览", es: "Vista previa al pasar el ratón", de: "Vorschau beim Zeigen", fr: "Aperçu au survol", tr: "Üzerine gelince önizle", tw: "游標懸停預覽"), !preview::off_marker().exists());
         // the same switch as Ctrl+H, here because nobody finds the shortcut (#264)
         menu::item(m, 16, "\u{E7B3}", t!("Скрытые элементы", "Hidden items", ja: "隠しファイル", pt: "Itens ocultos", zh: "隐藏的项目", es: "Elementos ocultos", de: "Ausgeblendete Elemente", fr: "Éléments masqués", tr: "Gizli öğeler", tw: "隱藏的項目"), SHOW_HIDDEN.load(Relaxed));
@@ -333,10 +342,111 @@ pub(super) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         }
         3 => paste(h, &dir),
         5 => properties(&dir),
+        60..=62 if !desk() => { run_select_action(h, id); return; }
+        70..=89 if !desk() => { run_view_layout_action(h, id); return; }
         _ => {}
     }
     if id != 0 { reload(h); }
     if id == 23 && !desk() { calc_dir_folder_sizes(h, true); }
+}
+
+unsafe fn build_view_layout_submenu() -> HMENU {
+    let v = CreatePopupMenu();
+    let is_thumbs = ST.with_borrow(|s| s.thumbs);
+    let dens = crate::prefs::density();
+    menu::item(v, 70, "\u{E8FD}", t!("Список · Компактно (30px)", "Details · Compact (30px)"), !is_thumbs && dens == 0);
+    menu::item(v, 71, "\u{E8FD}", t!("Список · Обычный (40px)", "Details · Normal (40px)"), !is_thumbs && dens == 1);
+    menu::item(v, 72, "\u{E8FD}", t!("Список · Просторно (50px)", "Details · Cozy (50px)"), !is_thumbs && dens == 2);
+    menu::sep(v);
+    let tsz = saved_thumb_size();
+    menu::item(v, 73, "\u{E8A9}", t!("Мелкие значки (48px)", "Small icons (48px)"), is_thumbs && tsz <= 48);
+    menu::item(v, 74, "\u{E8A9}", t!("Средние значки (96px)", "Medium icons (96px)"), is_thumbs && (49..=128).contains(&tsz));
+    menu::item(v, 75, "\u{E8A9}", t!("Крупные значки (160px)", "Large icons (160px)"), is_thumbs && (129..=192).contains(&tsz));
+    menu::item(v, 76, "\u{E8A9}", t!("Огромные значки (256px)", "Extra large icons (256px)"), is_thumbs && tsz > 192);
+    menu::sep(v);
+    let sc_menu = CreatePopupMenu();
+    let cur_sc = crate::prefs::ui_scale_pct();
+    for (i, &pct) in crate::prefs::SCALE_STEPS.iter().enumerate() {
+        menu::item(sc_menu, 80 + i, "\u{E8A3}", &format!("{pct}%"), cur_sc == pct);
+    }
+    menu::submenu(v, "\u{E8A3}", t!("Масштаб интерфейса", "UI scale"), sc_menu);
+    let cb_menu = CreatePopupMenu();
+    let cb = crate::prefs::checkbox_mode();
+    menu::item(cb_menu, 86, "\u{E762}", t!("Авто (при наведении)", "Auto (on hover)"), cb == 0);
+    menu::item(cb_menu, 87, "\u{E762}", t!("Всегда показывать", "Always show"), cb == 1);
+    menu::item(cb_menu, 88, "\u{E711}", t!("Выключены", "Off"), cb == 2);
+    menu::submenu(v, "\u{E762}", t!("Флажки выделения", "Item checkboxes"), cb_menu);
+    menu::item(v, 89, "\u{E790}", t!("Скринтон-акценты (глобальные)", "Screentone accents (global)"), crate::prefs::screentone_enabled());
+    v
+}
+
+pub(super) unsafe fn view_layout_menu(h: HWND) {
+    let m = build_view_layout_submenu();
+    let id = menu::track(h, m);
+    if (70..=89).contains(&id) {
+        run_view_layout_action(h, id);
+    }
+}
+
+unsafe fn run_select_action(h: HWND, id: i32) {
+    let list = ST.with_borrow(|s| s.list);
+    if list.is_null() { return; }
+    match id {
+        60 => {
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.stateMask = LVIS_SELECTED;
+            it.state = LVIS_SELECTED;
+            put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+        }
+        61 => {
+            let (n, hdrs) = ST.with_borrow(|s| (s.rows.len(), s.rows.iter().map(|r| r.hdr).collect::<Vec<_>>()));
+            for i in 0..n {
+                if hdrs.get(i).copied().unwrap_or(false) { continue; }
+                let was = SendMessageW(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
+                let mut it: LVITEMW = std::mem::zeroed();
+                it.stateMask = LVIS_SELECTED;
+                it.state = if was { 0 } else { LVIS_SELECTED };
+                put(list, LVM_SETITEMSTATE, i, &it as *const _ as isize);
+            }
+        }
+        62 => {
+            let mut it: LVITEMW = std::mem::zeroed();
+            it.stateMask = LVIS_SELECTED;
+            it.state = 0;
+            put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+        }
+        _ => {}
+    }
+    InvalidateRect(list, ptr::null(), 0);
+    ui::status_dirty(h);
+}
+
+unsafe fn run_view_layout_action(h: HWND, id: i32) {
+    match id {
+        70..=72 => {
+            crate::prefs::set_density((id - 70) as u8);
+            set_thumbs(h, false);
+            ui::apply_layout_prefs(h);
+        }
+        73 => set_thumb_size(h, 48),
+        74 => set_thumb_size(h, 96),
+        75 => set_thumb_size(h, 160),
+        76 => set_thumb_size(h, 256),
+        80..=85 => {
+            crate::prefs::set_ui_scale_pct(crate::prefs::SCALE_STEPS[(id - 80) as usize]);
+            ui::apply_layout_prefs(h);
+        }
+        86..=88 => {
+            crate::prefs::set_checkbox_mode((id - 86) as u8);
+            let list = ST.with_borrow(|s| s.list);
+            if !list.is_null() { InvalidateRect(list, ptr::null(), 0); }
+        }
+        89 => {
+            crate::prefs::set_screentone_enabled(!crate::prefs::screentone_enabled());
+            ui::apply_layout_prefs(h);
+        }
+        _ => {}
+    }
 }
 
 pub(super) struct DesktopGuard(HANDLE);

@@ -61,14 +61,20 @@ pub(super) unsafe fn place(hwnd: HWND) {
     BAR_WORK.set((work.left, work.top, work.right, work.bottom));
     set_work_area(work);
     let (x, w) = bar_x_w();
-    // the dock has rounded corners, the other styles are a plain strip. DWM smooths them; a window region is a 1-bit mask
-    // and left a staircase (#349), so the pill is only for Windows 10, which has no DWM rounding.
-    // The glass style cuts its own corners into the picture (liquid.rs), so Windows must not round the window as well:
-    // its smaller rounding and the shadow that comes with it showed as a faint second outline around the dock's ends.
-    let corner: i32 = if mac() || (dock() && style().square()) { 1 } else if dock() { 2 } else { 0 }; // DWMWA_WINDOW_CORNER_PREFERENCE: square / round / default
+    // the dock has rounded corners, the other styles are a plain strip; BarCorners overrides when set.
+    let corner: i32 = match opt(Opt::BarCorners) {
+        1 => 1, // DWMWCP_DONOTROUND (square)
+        2 => 2, // DWMWCP_ROUND
+        3 => 3, // DWMWCP_ROUNDSMALL
+        _ if mac() || (dock() && style().square()) => 1,
+        _ if dock() => 2,
+        _ => 0,
+    };
     let dwm = DwmSetWindowAttribute(hwnd, 33, &corner as *const i32 as _, 4) == 0;
     mac_glass(hwnd);
-    SetWindowRgn(hwnd, if dock() && !style().square() && !dwm { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
+    let round_rgn = corner == 2 || corner == 3 || (corner == 0 && dock() && !style().square());
+    let rgn_d = if corner == 3 { sc(8) } else { bar_h() };
+    SetWindowRgn(hwnd, if !mac() && round_rgn && !dwm { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, rgn_d, rgn_d) } else { null_mut() }, 1);
     if vert() {
         SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), my, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);
     } else {
@@ -77,10 +83,12 @@ pub(super) unsafe fn place(hwnd: HWND) {
         SetWindowPos(hwnd, HWND_TOPMOST, x, bar_y(), w, bar_h(), SWP_NOACTIVATE | SWP_NOZORDER);
     }
     InvalidateRect(hwnd, null(), 0);
+    crate::screentone::sync_bar_skirt(hwnd);
+    crate::graph_edge::sync_bar_crest(hwnd);
     second::sync();
 }
 
-/// The macOS style's frosted glass and hairline border on a bar or panel window, or neither in the other styles.
+/// The macOS style's frosted glass, custom Acrylic VFX, corner preference, and border color on a bar window.
 pub(crate) unsafe fn mac_glass(hwnd: HWND) {
     // the macOS style: a layered window with per-pixel alpha, its glass drawn by rust-glass (liquid.rs)
     if mac() {
@@ -94,10 +102,63 @@ pub(crate) unsafe fn mac_glass(hwnd: HWND) {
         liquid::release(hwnd);
         settings::apply_opacity(hwnd);
     }
+    let is_bar = hwnd == BAR.load(Relaxed) as HWND || second::is_bar(hwnd);
     if mac() {
-        i18n::style::set_glass(hwnd, 0, None);
+        i18n::style::set_blur_mode(hwnd, 0, 0, 0);
+        let zero_margins = [0i32; 4];
+        let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, zero_margins.as_ptr() as _);
+        let none_bd: u32 = 0; // DWMSBT_AUTO
+        let _ = DwmSetWindowAttribute(hwnd, 38, &none_bd as *const u32 as _, 4);
         let none = 0xFFFF_FFFEu32; // DWMWA_COLOR_NONE: the glass draws its own rim
         DwmSetWindowAttribute(hwnd, 34, &none as *const u32 as _, 4);
+    } else if is_bar {
+        let acrylic = opt(Opt::BarAcrylic);
+        let tint_pct = match opt(Opt::BarAcrylicTint) {
+            1..=100 => opt(Opt::BarAcrylicTint),
+            _ => 55,
+        };
+        let tint_a = (255 * tint_pct / 100) as u8;
+        match acrylic {
+            1 | 2 => {
+                // Modes 1 & 2 use our flicker-free software Acrylic/Blur engine (acrylic.rs)
+                // instead of SWCA, which DWM drops during virtual-desktop/screen switches.
+                i18n::style::set_blur_mode(hwnd, 0, 0, 0);
+                let zero_margins = [0i32; 4];
+                let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, zero_margins.as_ptr() as _);
+                let auto_bd: u32 = 0;
+                let _ = DwmSetWindowAttribute(hwnd, 38, &auto_bd as *const u32 as _, 4);
+                let _ = tint_a;
+            }
+            3 => {
+                // Native Windows 11 DWM Acrylic (DWMSBT_TRANSIENTWINDOW = 3)
+                i18n::style::set_blur_mode(hwnd, 0, 0, 0);
+                let full_margins = [-1i32; 4];
+                let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, full_margins.as_ptr() as _);
+                let dark: i32 = (!style().light()) as i32;
+                let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as _, 4);
+                let bd: u32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+                let _ = DwmSetWindowAttribute(hwnd, 38, &bd as *const u32 as _, 4);
+            }
+            _ => {
+                i18n::style::set_blur_mode(hwnd, 0, 0, 0);
+                let zero_margins = [0i32; 4];
+                let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, zero_margins.as_ptr() as _);
+                let auto_bd: u32 = 0;
+                let _ = DwmSetWindowAttribute(hwnd, 38, &auto_bd as *const u32 as _, 4);
+            }
+        }
+        let border: u32 = if crate::graph_edge::bar_active() {
+            0xFFFF_FFFE // DWMWA_COLOR_NONE: merges seamlessly into the organic liquid-ink envelope
+        } else {
+            match opt(Opt::BarBorder) {
+                1 => 0xFFFF_FFFE, // DWMWA_COLOR_NONE: completely borderless
+                2 => pal().accent,
+                3 => pal().line,
+                4 => mix(pal().bg, pal().text, 0.12),
+                _ => 0xFFFF_FFFF, // DWMWA_COLOR_DEFAULT
+            }
+        };
+        DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as _, 4);
     } else {
         i18n::style::set_glass(hwnd, 0, None);
         let none = 0xFFFF_FFFFu32; // DWMWA_COLOR_DEFAULT

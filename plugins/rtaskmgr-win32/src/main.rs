@@ -346,6 +346,10 @@ fn main() {
                 winapi::um::wingdi::SetBkColor(w as _, th.panel.c());
                 Some(a.edit_brush.get())
             },
+            m if m == winrust_common::style::msg() => {
+                a.apply_theme();
+                Some(0)
+            }
             m if m == winrust_common::shortcuts::msg() => {
                 winrust_common::shortcuts::reload();
                 sync_hotkey(hwnd);

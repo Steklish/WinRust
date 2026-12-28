@@ -2,7 +2,6 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
-use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use winrust_common::style::Style;
 
 /// `a` -> `b` by `t` (0..1), per channel.
@@ -156,10 +155,158 @@ pub(super) fn refresh_fonts() {
 }
 
 thread_local! {
-    /// The window's picture, kept between paints: (bitmap, width, height).
-    static SURFACE: std::cell::Cell<Option<(HBITMAP, i32, i32)>> = const { std::cell::Cell::new(None) };
+    /// Cached backbuffer DC & bitmap kept between paints: (dc, bitmap, width, height).
+    static SURFACE: std::cell::Cell<Option<(HDC, HBITMAP, i32, i32)>> = const { std::cell::Cell::new(None) };
     /// (page, scroll in device px) of the rows in that picture.
     static SCROLLED: std::cell::Cell<Option<(usize, i32)>> = const { std::cell::Cell::new(None) };
+    /// Cached full-window background + style backdrop + screentone plate so animation frames do zero dot trig.
+    static BG_CACHE: RefCell<Option<(u64, HDC, HBITMAP, i32, i32)>> = const { RefCell::new(None) };
+    /// Cached RightFade screentone overlay bitmap for hovered home tiles (keyed by size/theme/screentone config).
+    static TILE_ST_CACHE: RefCell<Option<(u64, usize, i32, i32)>> = const { RefCell::new(None) };
+    /// Whether `ANIM_TIMER` is currently active.
+    pub(super) static ANIM_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn bg_cache_key(cw: i32, ch: i32, dpi: i32, t: &Theme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (cw, ch, dpi, winrust_common::style::style() as u8, t.bg, t.fg, t.accent).hash(&mut h);
+    if let Some(cfg) = winrust_common::screentone::config() {
+        (cfg.mode, cfg.cell_px.to_bits(), cfg.alpha.to_bits(), cfg.tint).hash(&mut h);
+    } else {
+        0u32.hash(&mut h);
+    }
+    h.finish()
+}
+
+unsafe fn blit_cached_bg(dst: HDC, dc_ref: HDC, cw: i32, ch: i32, dpi: i32, t: &Theme) {
+    let key = bg_cache_key(cw, ch, dpi, t);
+    unsafe {
+        BG_CACHE.with_borrow_mut(|slot| {
+            if slot.as_ref().is_none_or(|c| c.0 != key) {
+                if let Some((_, odc, obmp, ..)) = slot.take() {
+                    if !obmp.is_null() { DeleteObject(obmp as _); }
+                    if !odc.is_null() { DeleteDC(odc); }
+                }
+                let bdc = CreateCompatibleDC(dc_ref);
+                let bbmp = CreateCompatibleBitmap(dc_ref, cw, ch);
+                let old = SelectObject(bdc, bbmp);
+                let rc = RECT { left: 0, top: 0, right: cw, bottom: ch };
+                shape(bdc, rc, t.bg, 0);
+                winrust_common::style::backdrop(bdc, rc, dpi as f32 / 96.0);
+                let dot_c = winrust_common::screentone::theme_dot_color(t.bg, t.fg, winrust_common::style::style().light());
+                winrust_common::screentone::paint_dc_raw(
+                    bdc as _,
+                    [rc.left, rc.top, rc.right, rc.bottom],
+                    dpi as f32 / 96.0,
+                    dot_c,
+                    t.accent,
+                    winrust_common::screentone::Shape::Surface,
+                    0.90,
+                );
+                SelectObject(bdc, old);
+                *slot = Some((key, bdc, bbmp, cw, ch));
+            }
+            if let Some((_, bdc, bbmp, ..)) = slot.as_ref() {
+                let old = SelectObject(*bdc, *bbmp);
+                BitBlt(dst, 0, 0, cw, ch, *bdc, 0, 0, SRCCOPY);
+                SelectObject(*bdc, old);
+            }
+        });
+    }
+}
+
+/// Returns a cached premultiplied GDI+ `RightFade` screentone bitmap for a hovered tile of size `(w, h)`.
+unsafe fn cached_tile_screentone(w: i32, h: i32, dpi: i32, t: &Theme) -> Option<*mut windows_sys::Win32::Graphics::GdiPlus::GpImage> {
+    use std::hash::{Hash, Hasher};
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+    let cfg = winrust_common::screentone::config()?;
+    let dpr = dpi as f32 / 96.0;
+    let bw = (w / 4).max(1) * 4;
+    let bh = (h / 4).max(1) * 4;
+    if bw <= 4 || bh <= 4 {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (bw, bh, dpi, t.fg, t.accent, cfg.mode, cfg.cell_px.to_bits(), cfg.alpha.to_bits(), cfg.tint).hash(&mut hasher);
+    let key = hasher.finish();
+    unsafe {
+        TILE_ST_CACHE.with_borrow_mut(|slot| {
+            if let Some((k, ptr, _, _)) = *slot
+                && k == key
+            {
+                return (ptr != 0).then_some(ptr as *mut GpImage);
+            }
+            if let Some((_, old, _, _)) = slot.take()
+                && old != 0
+            {
+                GdipDisposeImage(old as *mut GpImage);
+            }
+            // Render RightFade over black and white bases once to extract exact alpha coverage for any tint color.
+            let (wu, hu) = (bw as usize, bh as usize);
+            let mut px = vec![0u32; wu * hu];
+            let mut base = vec![0u32; wu * hu];
+            winrust_common::screentone::apply_dib(
+                &mut base,
+                wu,
+                hu,
+                cfg,
+                dpr,
+                t.fg,
+                t.accent,
+                winrust_common::screentone::Shape::RightFade,
+                1.0,
+            );
+            // Compare against white base so alpha = 1 - diff_lum / 255 works accurately for any tint color.
+            let mut white = vec![0x00FF_FFFFu32; wu * hu];
+            winrust_common::screentone::apply_dib(
+                &mut white,
+                wu,
+                hu,
+                cfg,
+                dpr,
+                t.fg,
+                t.accent,
+                winrust_common::screentone::Shape::RightFade,
+                1.0,
+            );
+            for i in 0..wu * hu {
+                let dr = (((white[i] >> 16) & 255) as i32 - ((base[i] >> 16) & 255) as i32).clamp(0, 255);
+                let dg = (((white[i] >> 8) & 255) as i32 - ((base[i] >> 8) & 255) as i32).clamp(0, 255);
+                let db = ((white[i] & 255) as i32 - (base[i] & 255) as i32).clamp(0, 255);
+                let inv_a = ((dr + dg + db) + 1) / 3;
+                let a = (255 - inv_a).clamp(0, 255) as u32;
+                if a == 0 {
+                    px[i] = 0;
+                } else {
+                    let r = ((base[i] >> 16) & 255).min(a);
+                    let g = ((base[i] >> 8) & 255).min(a);
+                    let b = (base[i] & 255).min(a);
+                    px[i] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+            let mut bmp: *mut GpBitmap = null_mut();
+            if GdipCreateBitmapFromScan0(bw, bh, bw * 4, 925_707, null_mut(), &mut bmp) != Ok || bmp.is_null() {
+                return None;
+            }
+            let rect = Rect { X: 0, Y: 0, Width: bw, Height: bh };
+            let mut bd = BitmapData::default();
+            if GdipBitmapLockBits(bmp, &rect, ImageLockModeWrite as u32, 925_707, &mut bd) == Ok {
+                let dst = bd.Scan0 as *mut u8;
+                let stride = bd.Stride.unsigned_abs() as usize;
+                for y in 0..hu {
+                    std::ptr::copy_nonoverlapping(
+                        px.as_ptr().add(y * wu) as *const u8,
+                        dst.add(y * stride),
+                        wu * 4,
+                    );
+                }
+                GdipBitmapUnlockBits(bmp, &mut bd);
+            }
+            *slot = Some((key, bmp as usize, bw, bh));
+            Some(bmp as *mut GpImage)
+        })
+    }
 }
 
 thread_local! {
@@ -199,20 +346,7 @@ unsafe fn scaled_wallpaper(dc: HDC, path: Option<&std::path::Path>, w: i32, h: i
         let (mem, bmp) = (CreateCompatibleDC(dc), CreateCompatibleBitmap(dc, w, h));
         let old = SelectObject(mem, bmp);
         FillRect(mem, &RECT { left: 0, top: 0, right: w, bottom: h }, GetSysColorBrush(COLOR_DESKTOP));
-        if let Some(path) = path.filter(|p| live::is_video(p)) {
-            if let Some(frame) = live::thumbnail(path, w.max(h) * 2) {
-                let mut info: BITMAP = std::mem::zeroed();
-                GetObjectW(frame as _, size_of::<BITMAP>() as i32, &mut info as *mut _ as _);
-                let src = CreateCompatibleDC(dc);
-                let was = SelectObject(src, frame as _);
-                let (x, y, cw, ch) = winrust_common::live_wallpaper::fill_crop(info.bmWidth, info.bmHeight, w, h);
-                SetStretchBltMode(mem, HALFTONE);
-                StretchBlt(mem, 0, 0, w, h, src, x, y, cw, ch, SRCCOPY);
-                SelectObject(src, was);
-                DeleteDC(src);
-                DeleteObject(frame as _);
-            }
-        } else if let Some(path) = path {
+        if let Some(path) = path {
             let (mut img, mut g) = (null_mut(), null_mut());
             if GdipLoadImageFromFile(wide(&path.to_string_lossy()).as_ptr(), &mut img) == Ok {
                 let (mut iw, mut ih) = (0, 0);
@@ -270,16 +404,17 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         let (cw, ch) = (rc.right, rc.bottom);
-        let mem = CreateCompatibleDC(dc);
-        let (bmp, kept) = SURFACE.with(|c| match c.get() {
-            Some((bmp, w, h)) if (w, h) == (cw, ch) => (bmp, true),
-            _ => {
-                if let Some((old, ..)) = c.get() {
-                    DeleteObject(old as _);
+        let (mem, bmp, kept) = SURFACE.with(|c| match c.get() {
+            Some((mdc, bmp, w, h)) if (w, h) == (cw, ch) && !mdc.is_null() => (mdc, bmp, true),
+            prev => {
+                if let Some((old_dc, old_bmp, ..)) = prev {
+                    if !old_bmp.is_null() { DeleteObject(old_bmp as _); }
+                    if !old_dc.is_null() { DeleteDC(old_dc); }
                 }
+                let mdc = CreateCompatibleDC(dc);
                 let bmp = CreateCompatibleBitmap(dc, cw, ch);
-                c.set(Some((bmp, cw, ch)));
-                (bmp, false)
+                c.set(Some((mdc, bmp, cw, ch)));
+                (mdc, bmp, false)
             }
         });
         let old = SelectObject(mem, bmp);
@@ -328,9 +463,10 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
                 None => (0, ch),
             };
-            shape(mem, RECT { top: band.0, bottom: band.1, ..rc }, t.bg, 0);
             if shift.is_none() {
-                winrust_common::style::backdrop(mem, rc, a.dpi as f32 / 96.0);
+                blit_cached_bg(mem, dc, cw, ch, a.dpi, &t);
+            } else {
+                shape(mem, RECT { top: band.0, bottom: band.1, ..rc }, t.bg, 0);
             }
             if a.home {
                 paint_home(mem, a, &t, cw);
@@ -369,7 +505,6 @@ pub(super) unsafe fn paint(hwnd: HWND) {
             let top_row = (target / ROW_H) as usize;
             let n = pg.rows.len();
             let is_head = |i: usize| matches!(pg.rows.get(i), Some(Row::Header(_)));
-            let playing = winrust_common::live_wallpaper::Live::load();
             for (i, row) in pg.rows.iter().enumerate().skip(((scroll - p(8)) / p(ROW_H).max(1)).max(0) as usize) {
                 let y = p(ROWS_TOP + ROW_H * i as i32) - scroll;
                 if y > band.1 {
@@ -399,7 +534,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 if last {
                     shape(mem, RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
                 }
-                if !first && !matches!(row, Row::Styles(_) | Row::Swatches(_) | Row::Preview(1..)) {
+                if !first {
                     shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
                 }
                 if hover == Some(i) {
@@ -498,16 +633,6 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                             DrawIconEx(mem, inner.left, (inner.top + inner.bottom - sz) / 2, ic, sz, sz, 0, null_mut(), DI_NORMAL);
                             inner.left += sz + p(12);
                         }
-                        if let Cmd::Video(v) = cmd {
-                            let (w, h) = (p(64), p(36));
-                            let top = (inner.top + inner.bottom - h) / 2;
-                            picture(mem, RECT { left: inner.left, top, right: inner.left + w, bottom: top + h }, rd(8), (v.preview.clone(), None));
-                            let chosen = live::chosen(&playing, &v.path);
-                            text(mem, body, label, RECT { left: inner.left + w + p(14), right: inner.right - p(30), ..inner }, if chosen { t.accent } else { t.fg }, DT_LEFT);
-                            if chosen {
-                                text(mem, icon_s, "\u{E73E}", inner, t.accent, DT_RIGHT);
-                            }
-                        } else {
                         let armed = a.armed.as_deref() == Some(label.as_str());
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
                         text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
@@ -515,32 +640,6 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                         let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
-                        }
-                    }
-                    Row::Preview(k) => {
-                        let top = r.top - p(ROW_H * *k as i32);
-                        let (h, mid) = (p(ROW_H * 4 - 20), (r.left + r.right) / 2);
-                        let w = (h * GetSystemMetrics(SM_CXSCREEN) / GetSystemMetrics(SM_CYSCREEN).max(1)).min(r.right - r.left - p(32));
-                        let sv = SaveDC(mem);
-                        IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
-                        picture(mem, RECT { left: mid - w / 2, top: top + p(10), right: mid - w / 2 + w, bottom: top + p(10) + h }, rd(12), live::shown(&playing).unwrap_or_else(winrust_common::wallpaper::stamp));
-                        RestoreDC(mem, sv);
-                    }
-                    Row::Styles(k) | Row::Swatches(k) => {
-                        // drawn whole in each of its two rows, clipped to it
-                        let top = r.top - p(ROW_H * (*k % 2) as i32);
-                        let sv = SaveDC(mem);
-                        IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
-                        if matches!(row, Row::Swatches(_)) {
-                            look::swatches(mem, RECT { top, ..r }, small, &t, a.dpi);
-                        } else {
-                            let w = (r.right - r.left) / look::GALLERY_COLS as i32;
-                            for c in 0..look::GALLERY_COLS {
-                                let x = r.left + w * c as i32;
-                                look::card(mem, RECT { left: x, top, right: x + w, bottom: top + p(ROW_H * 2) }, *k as usize / 2 * look::GALLERY_COLS + c, small, &t, a.dpi);
-                            }
-                        }
-                        RestoreDC(mem, sv);
                     }
                     Row::Arrange(k) => {
                         // the whole picture is drawn in every slot, clipped to it: scrolling shows the right part of it
@@ -672,16 +771,21 @@ pub(super) unsafe fn paint(hwnd: HWND) {
         });
         BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
-        DeleteDC(mem);
         EndPaint(hwnd, &ps);
-        // the next frame, at the display's own rate, only while something moves
-        // a scroll that has just stopped gets one full frame (hover, values that changed meanwhile)
+        // Drive animations on a non-blocking 16ms timer instead of DwmFlush() inside WM_PAINT,
+        // so mouse moves, scrolling, and clicks never stall behind VSync!
         if home::FX.with_borrow(|f| f.moving()) {
-            DwmFlush();
-            InvalidateRect(hwnd, null(), 0);
-        } else if fast {
-            SCROLLED.set(None);
-            InvalidateRect(hwnd, null(), 0);
+            if !ANIM_ON.replace(true) {
+                SetTimer(hwnd, ANIM_TIMER, 15, None);
+            }
+        } else {
+            if ANIM_ON.replace(false) {
+                KillTimer(hwnd, ANIM_TIMER);
+            }
+            if fast {
+                SCROLLED.set(None);
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
     }
 }
@@ -707,29 +811,101 @@ unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
         let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定");
         let hr = RECT { left: 0, top, right: cw, bottom: top + p(56) };
         text(mem, title, name, hr, mix(t.bg, t.fg, head), DT_CENTER);
-        for (i, (pg, r)) in a.pages.iter().zip(home::tiles(a.pages.len(), cw, a.dpi)).enumerate() {
+        let extras = extra_tiles();
+        let count = a.pages.len() + extras.len();
+        // Batch shadows, focus rings, card fills, cached screentone overlays, cached cube icons, and fade veils
+        // through ONE shared GDI+ Graphics context instead of creating/destroying ~150 contexts per frame!
+        let mut texts: Vec<(RECT, &str, u32)> = Vec::with_capacity(count);
+        let mut veils: Vec<(RECT, f32, i32)> = Vec::new();
+        let g = home::canvas(mem);
+        for (i, r) in home::tiles(count, cw, a.dpi).into_iter().enumerate() {
+            let (label, icon_idx) = if let Some(pg) = a.pages.get(i) {
+                (pg.title.as_str(), i)
+            } else {
+                let t_def = &extras[i - a.pages.len()];
+                (t_def.label, t_def.icon_idx)
+            };
             let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
             let e = home::ease_out(ap);
             let dy = -scroll + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
             let grow = (lit * p(3) as f32 - press * p(7) as f32 - (1.0 - e) * p(12) as f32) as i32;
             let c = RECT { left: r.left - grow, top: r.top + dy - grow, right: r.right + grow, bottom: r.bottom + dy + grow };
             let d = rd(18) * 2;
-            // the shadow deepens as the tile lifts
-            for k in [3, 2, 1] {
-                let s = p(4 * k);
-                home::veil(mem, RECT { left: c.left - s / 3, top: c.top + s, right: c.right + s / 3, bottom: c.bottom + s }, 0, 0.09 * lit, d + s);
+            if let Some(gg) = g {
+                if lit > 0.004 {
+                    for k in [3, 2, 1] {
+                        let s = p(4 * k);
+                        home::round_fill(gg, RECT { left: c.left - s / 3, top: c.top + s, right: c.right + s / 3, bottom: c.bottom + s }, 0, 0.09 * lit, d + s);
+                    }
+                }
+                if a.focus == Some(i) {
+                    home::round_fill(gg, RECT { left: c.left - p(2), top: c.top - p(2), right: c.right + p(2), bottom: c.bottom + p(2) }, t.accent, 1.0, d + p(4));
+                }
+                home::round_fill(gg, c, mix(t.card, t.fg, 0.055 * lit), 1.0, d);
+                if (lit > 0.04 || a.focus == Some(i))
+                    && let Some(st_img) = cached_tile_screentone(c.right - c.left, c.bottom - c.top, a.dpi, t)
+                {
+                    use windows_sys::Win32::Graphics::GdiPlus::*;
+                    let clip = home::rounded(c.left as f32, c.top as f32, (c.right - c.left) as f32, (c.bottom - c.top) as f32, d as f32);
+                    GdipSetClipPath(gg, clip, CombineModeReplace);
+                    let strength = if a.focus == Some(i) { 0.65 } else { 0.44 * lit };
+                    let mut attrs = null_mut();
+                    let cm = ColorMatrix {
+                        m: [
+                            1.0, 0.0, 0.0, 0.0, 0.0,
+                            0.0, 1.0, 0.0, 0.0, 0.0,
+                            0.0, 0.0, 1.0, 0.0, 0.0,
+                            0.0, 0.0, 0.0, strength, 0.0,
+                            0.0, 0.0, 0.0, 0.0, 1.0,
+                        ],
+                    };
+                    if GdipCreateImageAttributes(&mut attrs) == Ok {
+                        GdipSetImageAttributesColorMatrix(attrs, ColorAdjustTypeDefault, 1, &cm, null(), ColorMatrixFlagsDefault);
+                        GdipDrawImageRectRect(
+                            gg,
+                            st_img,
+                            c.left as f32,
+                            c.top as f32,
+                            (c.right - c.left) as f32,
+                            (c.bottom - c.top) as f32,
+                            0.0,
+                            0.0,
+                            (c.right - c.left) as f32,
+                            (c.bottom - c.top) as f32,
+                            UnitPixel,
+                            attrs,
+                            0,
+                            null_mut(),
+                        );
+                        GdipDisposeImageAttributes(attrs);
+                    }
+                    GdipResetClip(gg);
+                    GdipDeletePath(clip);
+                }
+                let size = p(54) as f32 * (1.0 + 0.13 * lit) * (0.6 + 0.4 * home::ease_back(ap));
+                let mx = (c.left + c.right) as f32 / 2.0;
+                if glued != Some(i) {
+                    home::icon_on(gg, icon_idx, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, press, t.square.then_some(mix(t.dim, t.accent, lit)));
+                }
             }
-            if a.focus == Some(i) {
-                shape(mem, RECT { left: c.left - p(2), top: c.top - p(2), right: c.right + p(2), bottom: c.bottom + p(2) }, t.accent, d + p(4));
+            texts.push((RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, label, mix(mix(t.dim, t.fg, 0.75), t.fg, lit)));
+            if e < 0.996 {
+                veils.push((c, 1.0 - e, d));
             }
-            shape(mem, c, mix(t.card, t.fg, 0.055 * lit), d);
-            let size = p(54) as f32 * (1.0 + 0.13 * lit) * (0.6 + 0.4 * home::ease_back(ap));
-            let mx = (c.left + c.right) as f32 / 2.0;
-            if glued != Some(i) {
-                home::icon(mem, i, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, press, t.square.then_some(mix(t.dim, t.accent, lit)));
+        }
+        if let Some(gg) = g {
+            windows_sys::Win32::Graphics::GdiPlus::GdipDeleteGraphics(gg);
+        }
+        for (rc, label, col) in texts {
+            text(mem, body, label, rc, col, DT_CENTER);
+        }
+        if !veils.is_empty()
+            && let Some(gg) = home::canvas(mem)
+        {
+            for (c, a, d) in veils {
+                home::round_fill(gg, c, t.bg, a, d);
             }
-            text(mem, body, &pg.title, RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, mix(mix(t.dim, t.fg, 0.75), t.fg, lit), DT_CENTER);
-            home::veil(mem, c, t.bg, 1.0 - e, d);
+            windows_sys::Win32::Graphics::GdiPlus::GdipDeleteGraphics(gg);
         }
     }
 }

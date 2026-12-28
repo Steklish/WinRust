@@ -763,6 +763,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyber-bg"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "crc32fast",
+ "flate2",
+ "pollster",
+ "raw-window-handle",
+ "wgpu",
+ "windows",
+ "windows-sys 0.61.2",
+ "winrust-common",
+]
+
+[[package]]
 name = "debloat"
 version = "0.1.0"
 dependencies = [
@@ -3875,6 +3890,14 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
+]
+
+[[package]]
+name = "winrust-term"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winrust-common",
 ]
 
 [[package]]

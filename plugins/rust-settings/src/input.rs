@@ -38,9 +38,6 @@ pub(super) fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             }
             Row::Item(_, _, cmd) => Some(Act::Cmd(cmd.clone())),
             Row::Arrange(_) => Some(Act::Arr(x, y)),
-            Row::Styles(k) => Some(Act::Gallery(x, *k)),
-            Row::Swatches(_) => Some(Act::Swatch(x)),
-            Row::Preview(_) => None,
             Row::Toggle { key, name, on_when, default, .. } => {
                 let on = is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default);
                 Some(Act::Flip(key, name, if on { 1 - on_when } else { *on_when }))
@@ -106,7 +103,6 @@ pub(super) unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
                 hotspot::set(!on, ping);
             }
         }
-        Op::LiveScreen | Op::LiveVolume | Op::LiveSpeed | Op::LiveFit | Op::LivePause => live::change(op),
         Op::FwDomain | Op::FwPrivate | Op::FwPublic | Op::SmartScreen | Op::Pua | Op::EdgeSmartScreen | Op::EdgePua | Op::Cfa | Op::MemoryIntegrity => security::toggle(op),
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
@@ -201,9 +197,82 @@ pub(super) unsafe fn goto(hwnd: HWND, i: usize) {
     }
 }
 
-/// Grows tile `i` into its page.
+pub(super) struct ExtraTile {
+    pub(super) label: &'static str,
+    pub(super) icon_idx: usize,
+    pub(super) action: ExtraAct,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ExtraAct {
+    BarSection(usize),
+    CyberBg,
+}
+
+pub(super) fn extra_tiles() -> Vec<ExtraTile> {
+    let mut out = Vec::new();
+    if topbar_installed() {
+        out.push(ExtraTile { label: t!("Тема и цвета", "Theme & Colors"), icon_idx: 11, action: ExtraAct::BarSection(0) });
+        out.push(ExtraTile { label: t!("Панель задач", "Taskbar & Dock"), icon_idx: 12, action: ExtraAct::BarSection(2) });
+        out.push(ExtraTile { label: t!("Пуск и часы", "Start & Clock"), icon_idx: 13, action: ExtraAct::BarSection(3) });
+        out.push(ExtraTile { label: t!("Окна и Win+Tab", "Multitasking"), icon_idx: 14, action: ExtraAct::BarSection(4) });
+        out.push(ExtraTile { label: t!("Остров", "Dynamic Island"), icon_idx: 15, action: ExtraAct::BarSection(5) });
+        out.push(ExtraTile { label: t!("Жесты", "Touchpad Gestures"), icon_idx: 16, action: ExtraAct::BarSection(6) });
+        out.push(ExtraTile { label: t!("Поиск-граф", "Graph Search"), icon_idx: 20, action: ExtraAct::BarSection(9) });
+        out.push(ExtraTile { label: t!("Снимки экрана", "Screenshots"), icon_idx: 18, action: ExtraAct::BarSection(7) });
+        out.push(ExtraTile { label: t!("Язык", "Language"), icon_idx: 19, action: ExtraAct::BarSection(8) });
+    }
+    if cyber_bg_installed() {
+        out.push(ExtraTile { label: t!("Фон (Shader)", "Wallpaper Lab"), icon_idx: 17, action: ExtraAct::CyberBg });
+    }
+    out
+}
+
+pub(super) fn home_count(a: &App) -> usize {
+    a.pages.len() + extra_tiles().len()
+}
+
+/// Launches `topbar --bar-settings <sec>` so the running bar opens that exact customization section.
+unsafe fn open_bar_settings(hwnd: HWND, sec: usize) {
+    let exe = topbar_exe();
+    if !exe.is_file() {
+        return;
+    }
+    unsafe {
+        let bar = FindWindowW(wide("topbar").as_ptr(), null());
+        if !bar.is_null() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(bar, &mut pid);
+            if pid != 0 {
+                AllowSetForegroundWindow(pid);
+            }
+        }
+    }
+    let _ = std::process::Command::new(exe).args(["--bar-settings", &sec.to_string()]).spawn();
+    let _ = hwnd;
+}
+
+unsafe fn open_cyber_bg_settings() {
+    let exe = cyber_bg_exe();
+    if exe.is_file() {
+        let _ = std::process::Command::new(exe).arg("--settings").spawn();
+    }
+}
+
+/// Grows tile `i` into its page (or opens the dedicated standalone settings section / Wallpaper Lab).
 pub(super) unsafe fn open_tile(hwnd: HWND, i: usize) {
     unsafe {
+        let pages_len = APP.with_borrow(|a| a.pages.len());
+        if i >= pages_len {
+            let extras = extra_tiles();
+            if let Some(tile) = extras.get(i - pages_len) {
+                match tile.action {
+                    ExtraAct::BarSection(sec) => open_bar_settings(hwnd, sec),
+                    ExtraAct::CyberBg => open_cyber_bg_settings(),
+                }
+            }
+            return;
+        }
         goto(hwnd, i);
         home::FX.with_borrow_mut(|f| f.enter(Some((i, true))));
     }
@@ -227,7 +296,7 @@ pub(super) unsafe fn release_tile(hwnd: HWND, lp: LPARAM) {
 }
 
 pub(super) fn tile_under(cw: i32, x: i32, y: i32) -> Option<usize> {
-    APP.with_borrow(|a| if a.home { home::tile_at(a.pages.len(), cw, a.dpi, a.scroll, x, y) } else { None })
+    APP.with_borrow(|a| if a.home { home::tile_at(home_count(a), cw, a.dpi, a.scroll, x, y) } else { None })
 }
 
 /// The page shrinks back into its tile (or returns from a Security sub-page to the card grid).
@@ -316,58 +385,6 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         say(t!("Очистка…", "Cleaning…", ja: "クリーンアップ中…", pt: "Limpando…", zh: "正在清理…", es: "Limpiando…", de: "Bereinigung läuft …", fr: "Nettoyage…", tr: "Temizleniyor…", tw: "正在清理…").into());
                         ext::clean_temp(note);
                     }
-                    Cmd::ResetColors => {
-            look::reset_colors();
-            InvalidateRect(hwnd, null(), 0);
-        }
-        Cmd::UiFont => {
-            let cur = winrust_common::style::ui_face();
-            if let Some(name) = pick_ui_font(hwnd, cur) {
-                match winrust_common::style::set_custom_ui_font(&name) {
-                    Ok(()) => {
-                        sync_ui_font_row(hwnd);
-                        say(tf!("Шрифт изменён: {}", "UI font changed: {}", name));
-                    }
-                    Err(e) => say(e),
-                }
-            }
-        }
-        Cmd::ResetUiFont => {
-            match winrust_common::style::set_custom_ui_font("") {
-                Ok(()) => {
-                    sync_ui_font_row(hwnd);
-                    say(t!("Шрифт интерфейса сброшен", "UI font reset to default").into());
-                }
-                Err(e) => say(e),
-            }
-        }
-        Cmd::Wallpaper => {
-                        if sys::pick_wallpaper(hwnd).is_ok() {
-                            winrust_common::live_wallpaper::off();
-                            say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", es: "Fondo de pantalla cambiado", de: "Hintergrundbild geändert", fr: "Fond d’écran modifié", tr: "Duvar kâğıdı değiştirildi", tw: "桌布已變更").into());
-                        }
-                    }
-                    Cmd::Video(v) => {
-                        if let Err(e) = live::play(Some(&v.path)) {
-                            say(e);
-                        }
-                    }
-                    Cmd::AddVideo => {
-                        if let Some(file) = sys::pick_file(hwnd, live::FILTER) {
-                            match live::add(std::path::Path::new(&file)) {
-                                Ok(()) => {
-                                    APP.with_borrow_mut(|a| a.pages = pages()); // the list has a new row
-                                    refresh_page(hwnd);
-                                }
-                                Err(e) => say(e),
-                            }
-                        }
-                    }
-                    Cmd::LiveOff => {
-                        if let Err(e) = live::play(None) {
-                            say(e);
-                        }
-                    }
                     Cmd::Defender(args) => security::defender(args.iter().map(|a| a.to_string()).collect()),
                     Cmd::ScanFolder => {
                         if let Some(folder) = sys::pick_folder(hwnd) {
@@ -435,28 +452,13 @@ pub(super) unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
     }
 }
 
-/// Updates cached fonts and the `UI font…` row label without rebuilding all pages.
-pub(super) unsafe fn sync_ui_font_row(hwnd: HWND) {
-    refresh_fonts();
-    let face = winrust_common::style::ui_face().to_string();
-    APP.with_borrow_mut(|a| {
-        for p in &mut a.pages {
-            for r in &mut p.rows {
-                if let Row::Item(_, val, Cmd::UiFont) = r {
-                    *val = face.clone();
-                }
-            }
-        }
-    });
-    unsafe { InvalidateRect(hwnd, null(), 0) };
-}
 pub(super) unsafe fn clamp_scroll(hwnd: HWND, by: i32) {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rc);
         APP.with_borrow_mut(|a| {
             let max = if a.home {
-                home::home_max_scroll(a.pages.len(), rc.right, rc.bottom, a.dpi.max(1))
+                home::home_max_scroll(home_count(a), rc.right, rc.bottom, a.dpi.max(1))
             } else if a.page == SECURITY_PAGE && security::is_home() {
                 security::home_max_scroll(rc.right, rc.bottom, a.dpi.max(1))
             } else {

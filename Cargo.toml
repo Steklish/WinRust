@@ -58,6 +58,7 @@ members = [
     "plugins/rust-explorer/picker",
     "plugins/rs-shell",
     "plugins/rs-wallpaper",
+    "plugins/cyber-bg",
     "plugins/wiztree",
     "plugins/photoview",
     "plugins/debloat",
@@ -66,6 +67,7 @@ members = [
     "plugins/rust-shortcuts",
     "plugins/wintools",
     "plugins/oxid-settings",
+    "plugins/winrust-term",
     "tools/winrust-sign",
 ]
 # Stay separate projects with their own target\ and Cargo.lock, because they need panic = "unwind" (the profile below is
@@ -122,3 +124,6 @@ opt-level = 3 # the macOS style writes its glass and its fills into pixels itsel
 
 [profile.release.package.rust-glass]
 opt-level = 3 # Liquid Glass: per-frame work for the macOS style
+
+[profile.release.package.cyber-bg]
+opt-level = 3 # Fast offline pixel-sorting & multi-octave bloom baker

@@ -211,7 +211,8 @@ pub(super) fn covers_monitor(r: RECT, m: RECT, caption: bool, zoomed: bool) -> b
     if caption && (r.left < m.left - 1 || r.top < m.top - 1) {
         return false; // its border overhangs: a framed window sized like a maximized one (Firefox after restore, #237)
     }
-    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    let tol = if caption { 0 } else { 2 }; // allow 1-2 px DPI rounding on borderless/F11 fullscreen apps
+    r.left <= m.left + tol && r.top <= m.top + tol && r.right >= m.right - tol && r.bottom >= m.bottom - tol
 }
 
 /// The hidden icons are open, or a menu (a tray app's) is: auto-hide waits (#345).
@@ -272,6 +273,50 @@ fn a_pointer_rounded_to_the_far_edge_is_still_on_the_screen() {
     assert!(on_primary(600, 768, 1365, 768));
     assert!(!on_primary(1366, 300, 1365, 768));
     assert!(!on_primary(-1, 300, 1365, 768));
+}
+
+pub(super) const FS_DESK_TIMER: usize = 47;
+
+/// Called immediately when switching virtual desktops. Avoids flashing the taskbar over a
+/// fullscreen app while DWM uncloaks the destination desktop's windows: if fullscreen is detected
+/// now it hides immediately; otherwise it confirms via `FS_DESK_TIMER` (~180 ms) before revealing.
+pub(super) unsafe fn on_desktop_switch() {
+    switcher::sw_refresh();
+    let bar = BAR.load(Relaxed) as HWND;
+    if bar.is_null() {
+        return;
+    }
+    if fullscreen_now(bar) {
+        KillTimer(bar, FS_DESK_TIMER);
+        KillTimer(bar, 5);
+        FULLSCREEN.store(true, Relaxed);
+        BAR_P.set(0.0);
+        ShowWindow(bar, SW_HIDE);
+        island::wake();
+        return;
+    }
+    // Wait briefly for DWM to finish uncloaking the new desktop's windows before revealing the bar.
+    SetTimer(bar, FS_DESK_TIMER, 180, None);
+}
+
+/// Runs once `FS_DESK_TIMER` fires after a desktop switch: if the new desktop truly has no
+/// fullscreen window, clears the settling wait and auto-hide delay so the bar reveals cleanly.
+pub(super) unsafe fn on_desktop_switch_settle(bar: HWND) {
+    KillTimer(bar, FS_DESK_TIMER);
+    switcher::sw_refresh();
+    if fullscreen_now(bar) {
+        KillTimer(bar, 5);
+        FULLSCREEN.store(true, Relaxed);
+        BAR_P.set(0.0);
+        ShowWindow(bar, SW_HIDE);
+        island::wake();
+        return;
+    }
+    let now = now_ms();
+    FS_LEFT.set(now);
+    FS_OFF.set(0);
+    DESK_T.set(now);
+    fs_update(bar);
 }
 
 pub(super) unsafe fn fs_update(hwnd: HWND) {

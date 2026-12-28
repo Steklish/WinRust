@@ -104,6 +104,9 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
     opt_vals()[o as usize].store(v, Relaxed);
     let f = appdata_file(OPTS[o as usize].1);
     let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    if matches!(o, Opt::ScreentoneMode | Opt::ScreentoneScale | Opt::ScreentoneOpacity | Opt::ScreentoneTint | Opt::ScreentoneTarget) {
+        winrust_common::screentone::invalidate();
+    }
     // Clear legacy Dynamic Island files once the user saves the new rest setting so 0 is not overridden on next start.
     if matches!(o, Opt::IslandRest) {
         for legacy in [Opt::IslandSlim, Opt::IslandKeepOpen] {

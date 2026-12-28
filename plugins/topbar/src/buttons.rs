@@ -353,16 +353,27 @@ pub(crate) fn compute_widths(avail: i32, gap: i32, compact_n: i32, labeled_n: i3
     }
 }
 
-/// The x to draw `key` at when its slot is at `target`: a step of the glide from where it was; asks for another frame until it arrives.
+/// The x to draw `key` at when its slot is at `target`: frame-rate-independent exponential glide.
 pub(super) fn slide_x(key: &Option<DragButton>, target: i32) -> i32 {
+    thread_local! {
+        static LAST_TICK: Cell<u64> = const { Cell::new(0) };
+    }
     let Some(key) = key else { return target };
+    let now = unsafe { GetTickCount64() };
+    let prev = LAST_TICK.replace(now);
+    let dt_s = if prev == 0 || now <= prev {
+        0.008f32
+    } else {
+        (now.saturating_sub(prev).min(48) as f32) / 1000.0
+    };
+    let alpha = 1.0 - (-20.0 * dt_s).exp();
     SLIDE.with_borrow_mut(|v| {
         let at = match v.iter_mut().find(|(k, _)| k == key) {
             Some(e) => e,
             None => { v.push((key.clone(), target as f32)); v.last_mut().unwrap() }
         };
         let d = target as f32 - at.1;
-        at.1 = if d.abs() < 1.0 { target as f32 } else { at.1 + d * 0.3 };
+        at.1 = if d.abs() < 0.5 { target as f32 } else { at.1 + d * alpha };
         if at.1 != target as f32 { BUSY.set(true); }
         at.1.round() as i32
     })

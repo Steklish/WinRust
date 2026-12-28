@@ -6,6 +6,8 @@ use super::*;
 thread_local! {
     pub(super) static BAR_T: Cell<u64> = const { Cell::new(0) };
     pub(super) static PRESS: Cell<(i32, u64)> = const { Cell::new((i32::MIN, 0)) }; // last clicked element and when
+    /// True only while painting the taskbar itself (never inside opaque flyouts like Start / Quick / Cal).
+    pub(super) static IN_BAR_PAINT: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -29,11 +31,16 @@ pub(super) unsafe fn now_ms() -> u64 {
 pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
     let now = now_ms();
     let target = if on { 1.0 } else { 0.0 };
+    let (up, down) = match opt(Opt::BarAnimSpeed) {
+        1 => (55.0, 80.0),
+        2 => (1.0, 1.0),
+        _ if mac() => (85.0, 150.0),
+        _ => (130.0, 180.0),
+    };
     let v = HV.with_borrow_mut(|m| {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        let (up, down) = if mac() { (85.0, 150.0) } else { (130.0, 180.0) };
         e.0 = if e.0 < target { (e.0 + dt / up).min(target) } else { (e.0 - dt / down).max(target) };
         e.0
     });
@@ -47,10 +54,36 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
 pub(super) unsafe fn glow(dc: HDC, key: i32, on: bool, r: RECT, from: u32, to: u32, rad: i32) {
     // The notification area is a single selection. Never retain a trail across cells.
     let tray = (TAPP..TAPP + 100).contains(&key);
-    let t = if tray { on as u8 as f32 } else { hv(key, on) };
+    let hover_scale = match opt(Opt::HoverAlpha) {
+        1 => 0.35,
+        2 => 0.65,
+        4 => 0.0,
+        _ => 1.0,
+    };
+    let t = (if tray { on as u8 as f32 } else { hv(key, on) }) * hover_scale;
     let p = if tray && !on { 0.0 } else { press_t(key) };
     if t > 0.01 || p > 0.0 {
-        fill(dc, r, mix(mix(from, to, t), pal().accent, 0.5 * p), rad);
+        let acrylic = opt(Opt::BarAcrylic);
+        let st_on = winrust_common::screentone::config().is_some();
+        let translucent_bg = (IN_BAR_PAINT.get() && matches!(acrylic, 1 | 2))
+            || (!IN_BAR_PAINT.get() && (matches!(opt(Opt::PanelAcrylic), 1 | 2) || st_on))
+            || (IN_BAR_PAINT.get() && st_on && opt(Opt::ScreentoneTarget) != 2);
+        if translucent_bg && from == pal().bg {
+            let wash_c = if style().light() { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
+            let neutral_to = to == pal().hover || to == mix(pal().bg, pal().text, 0.06) || to == mix(pal().bg, pal().text, 0.05) || to == mix(pal().bg, pal().text, 0.08);
+            if neutral_to || to == pal().active {
+                let c = mix(wash_c, pal().accent, 0.55 * p);
+                fill_alpha(dc, r, c, (t * 0.14 + p * 0.40).clamp(0.0, 0.85), rad);
+            } else {
+                // Colored hover (e.g. danger red Delete / Shutdown row): preserve hue while letting screentone show through.
+                let c = mix(to, pal().accent, 0.45 * p);
+                fill_alpha(dc, r, c, (t * 0.34 + p * 0.40).clamp(0.0, 0.88), rad);
+            }
+            return;
+        }
+        // Only fade toward transparent black when painting native DWM Acrylic (mode 3) — never in opaque flyouts!
+        let base_from = if IN_BAR_PAINT.get() && acrylic == 3 && from == pal().bg { 0 } else { from };
+        fill(dc, r, mix(mix(base_from, to, t), pal().accent, 0.5 * p), rad);
     }
 }
 
@@ -133,7 +166,7 @@ pub(super) unsafe fn edge_watch(hwnd: HWND) {
 
 pub(super) unsafe fn bar_anim(hwnd: HWND) {
     BAR_T.set(now_ms());
-    SetTimer(hwnd, 5, 15, None);
+    SetTimer(hwnd, 5, 8, None);
 }
 
 pub(super) unsafe fn bar_step(hwnd: HWND) {

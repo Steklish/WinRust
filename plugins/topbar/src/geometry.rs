@@ -3,9 +3,21 @@
 
 use super::*;
 
-/// A corner radius in logical px, 0 in the square styles.
+/// A corner radius in logical px, 0 in the square styles (or when overridden by BarBtnRadius).
 pub(super) fn rr(v: i32) -> i32 {
-    if style().square() { 0 } else { sc(v) }
+    if style().square() || opt(Opt::BarBtnRadius) == 1 { 0 } else { sc(v) }
+}
+
+/// Button highlight corner diameter in scaled px, respecting `BarBtnRadius`.
+pub(super) fn btn_rad(default_px: i32) -> i32 {
+    match opt(Opt::BarBtnRadius) {
+        1 => 0,
+        2 => sc(4),
+        3 => sc(8),
+        4 => sc(12),
+        5 => sc(16),
+        _ => sc(default_px),
+    }
 }
 
 /// The bar sits at the top of the screen (by position setting or tiling theme).
@@ -63,9 +75,23 @@ pub(super) unsafe fn axis_len() -> i32 {
     if vert() { barmon::height() } else { barmon::width() }
 }
 
-/// Gap under the floating dock.
+/// Gap under the floating dock (configurable via `DockGapPx`).
 pub(super) fn dock_gap() -> i32 {
-    if mac_dock() { sc(4) } else if dock() { sc(8) } else { 0 }
+    if mac_dock() {
+        sc(4)
+    } else if dock() {
+        match opt(Opt::DockGapPx) {
+            1 => 0,
+            2 => sc(4),
+            3 => sc(8),
+            4 => sc(12),
+            5 => sc(16),
+            6 => sc(24),
+            _ => sc(8),
+        }
+    } else {
+        0
+    }
 }
 
 /// Screen x and width of the bar: the whole screen, the dock, or a centered bar sized to its contents.
@@ -75,11 +101,19 @@ pub(super) unsafe fn bar_x_w() -> (i32, i32) {
         let w = mac::width();
         (left + (cx - w) / 2, w)
     } else if dock() {
-        let default_w = (cx * 3 / 5).max(sc(720));
-        let w = fit::dock_width(cx, default_w, fit_content_w(), sc(720), sc(240));
+        let pct = match opt(Opt::BarWidthPct) { 40..=100 => opt(Opt::BarWidthPct) as i32, _ => 0 };
+        let default_w = if pct > 0 { cx * pct / 100 } else { (cx * 3 / 5).max(sc(720)) };
+        let w = if pct > 0 && opt(Opt::FitContent) == 0 {
+            default_w.min(cx)
+        } else {
+            fit::dock_width(cx, default_w, fit_content_w(), sc(720).min(default_w), sc(240))
+        };
         (left + fit::centered_x(cx, w), w)
     } else if let Some(w) = fit_content_w() {
         let w = fit::fitted_width(cx, w, sc(240));
+        (left + fit::centered_x(cx, w), w)
+    } else if matches!(opt(Opt::BarWidthPct), 40..=99) {
+        let w = (cx * opt(Opt::BarWidthPct) as i32 / 100).max(sc(240));
         (left + fit::centered_x(cx, w), w)
     } else {
         (left, cx)
@@ -160,6 +194,10 @@ pub(super) fn bar_h() -> i32 {
     if mac_dock() {
         return mac::bar_height();
     }
+    let custom = opt(Opt::BarHeightPx);
+    if (28..=80).contains(&custom) {
+        return sc(custom as i32);
+    }
     let d = [-6, 0, 8, -12][i18n::style::bar_size() as usize % 4]; // small / normal / large / very small
     if vert() { sc(60 + d) } else { sc(BAR_H + d) }
 }
@@ -188,19 +226,28 @@ pub(super) unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
     winrust_common::dwrite::measure_text(dc, s, 0, DT_SINGLELINE | DT_NOPREFIX)
 }
 
-/// The clock cell: the wider of the time and the date in the bar's own fonts (the ones it paints them with), with the
+pub(super) fn clock_pad_px() -> i32 {
+    match opt(Opt::ClockPad) {
+        1 => 3,
+        2 => 12,
+        _ => CLOCK_PAD,
+    }
+}
+
+/// The clock cell: the wider of the time and the date in the bar's own clock fonts (the ones it paints them with), with the
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 pub(super) fn clock_w() -> i32 {
     unsafe {
-        let [f_txt, f_small, _, f_bold] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         if mac_dock() {
+            let [f_txt, ..] = bar_fonts();
             let w = text_size(dc, f_txt, &mac::clock_line()).0 + 2 * sc(10);
             DeleteDC(dc);
             return w;
         }
+        let [f_time, f_date] = clock_fonts();
         let (tm, dt) = clock_texts();
-        let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
+        let w = clock_cell_w(text_size(dc, f_time, &tm).0, text_size(dc, f_date, &dt).0);
         DeleteDC(dc);
         w
     }
@@ -208,7 +255,7 @@ pub(super) fn clock_w() -> i32 {
 
 /// The cell of the clock: the wider of its two lines plus the same air on both sides.
 pub(super) fn clock_cell_w(tw: i32, dw: i32) -> i32 {
-    (tw.max(dw) + 2 * sc(CLOCK_PAD)).max(sc(CLOCK_MIN))
+    (tw.max(dw) + 2 * sc(clock_pad_px())).max(sc(CLOCK_MIN))
 }
 
 /// Screen y of the bar's top edge when it is in place (bottom of its monitor, or its top in the tiling style).

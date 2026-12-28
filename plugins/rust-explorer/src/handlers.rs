@@ -15,6 +15,7 @@ pub(super) unsafe fn on_create(h: HWND) -> LRESULT {
         let (mut tab, mut edit) = (0 as HWND, 0 as HWND);
         if !desk() {
             ui::dark_title(h);
+            ui::apply_backdrop(h);
             // the chrome (tabs, toolbar, address pill) is one painted window; the address box is a real edit inside its pill
             tab = CreateWindowExW(0, w("RxChrome").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, h, 0 as _, inst, ptr::null());
             ui::nav_init(CreateWindowExW(0, w("RxNav").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, 0 as _, inst, ptr::null()));
@@ -152,6 +153,7 @@ pub(super) unsafe fn on_ui(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 unsafe { InvalidateRect(tab, ptr::null(), 0); }
             }
             26 => details::toggle(h), // the toolbar's details pane button
+            27 => view_layout_menu(h), // right-click on View button: full View, Layout & Scale menu
             21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill
             _ => {}
         }
@@ -667,8 +669,30 @@ pub(super) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
                 reload(h);
                 return true;
             }
+            0xBB | 0x6B if !desk() => { // Ctrl+= / Ctrl++: zoom UI scale up
+                crate::prefs::step_ui_scale(1);
+                unsafe { ui::apply_layout_prefs(h); }
+                return true;
+            }
+            0xBD | 0x6D if !desk() => { // Ctrl+-: zoom UI scale down
+                crate::prefs::step_ui_scale(-1);
+                unsafe { ui::apply_layout_prefs(h); }
+                return true;
+            }
+            0x30 | 0x60 if !desk() => { // Ctrl+0: reset UI scale to 100%
+                crate::prefs::set_ui_scale_pct(100);
+                unsafe { ui::apply_layout_prefs(h); }
+                return true;
+            }
             _ => {}
         }
+    }
+    if mods == 0 && vk == 0x1B && !desk() { // Esc clears item selection
+        let mut it: LVITEMW = unsafe { std::mem::zeroed() };
+        it.stateMask = LVIS_SELECTED;
+        it.state = 0;
+        put(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
+        return true;
     }
     false
 }

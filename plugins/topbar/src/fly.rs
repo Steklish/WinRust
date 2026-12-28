@@ -76,6 +76,7 @@ enum Act {
     NoteOpen(u32), // read it in full (#339)
     NoteClear,
     App(usize), // index into the filtered list
+    ApplySuggestion, // click "Did you mean...?" pill to fix misspelled search query
     PinItem(usize), // top-level Pinned Start App or Pinned Group index
     PinGroupBackdrop, // dimmed area behind an open Pinned Group card
     PinGroupCard, // empty area inside an open Pinned Group card
@@ -459,7 +460,7 @@ fn wstr(w: &[u16]) -> String {
 }
 
 pub fn is_open(k: Kind) -> bool {
-    FLY.get() == Some(k)
+    FLY.get() == Some(k) || (k == Kind::Quick && crate::graph_quick::is_open())
 }
 
 /// The calendar is open as the month alone, the island's: the bar's clock does not light up for it.
@@ -472,7 +473,7 @@ pub fn has_text_input() -> bool {
 }
 
 pub fn any_open() -> bool {
-    FLY.get().is_some()
+    FLY.get().is_some() || crate::graph_quick::is_open()
 }
 
 pub(super) unsafe fn invalidate() {
@@ -724,6 +725,10 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             if store_on() {
                 v.push((r(20, 66, w - 20, 118), Act::Store));
             }
+            if search_suggestion().is_some() {
+                let sy = list_y();
+                v.push((r(20, sy + 6, w - 20, sy + 44), Act::ApplySuggestion));
+            }
             if crate::mac() {
                 v.push((r(12, h - 54, (w - 16 - power_order().len() as i32 * 44 - 12).min(12 + 220), h - 10), Act::Settings("ms-settings:yourinfo"))); // who is signed in
             }
@@ -841,9 +846,554 @@ fn mw() -> i32 {
 fn mrow() -> i32 { if crate::mac() { 30 } else { MROW } }
 fn mhead_h() -> i32 { if crate::mac() { 50 } else { MHEAD_H } }
 
+const DISMISS_TIMER: usize = 7;
+
+thread_local! {
+    static FROM_ISLAND: Cell<bool> = const { Cell::new(false) };
+    static GHOST_FROM_ISLAND: Cell<bool> = const { Cell::new(false) };
+    static ISLAND_ANCHOR: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static START_ANCHOR: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static START_FROM_TOP: Cell<bool> = const { Cell::new(false) };
+    static PANEL_BG: RefCell<Option<(i32, i32, Vec<u32>)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn quick_detached() -> bool {
+    (FROM_ISLAND.get() && FLY.get() == Some(Kind::Quick)) || crate::graph_quick::is_detached()
+}
+
+pub(crate) fn close_if_detached() {
+    if FROM_ISLAND.get() && FLY.get() == Some(Kind::Quick) {
+        close();
+    }
+    if crate::graph_quick::is_detached() {
+        unsafe { crate::graph_quick::close() };
+    }
+}
+
+pub(crate) fn quick_size_px() -> (i32, i32) {
+    let (w, h) = size(Kind::Quick);
+    (sc(w), sc(h))
+}
+
+pub(crate) fn start_target_size_px() -> (i32, i32) {
+    let (w, h) = (start_w(), if opt(Opt::StartCompactSearch) != 0 { 76 } else { start_h_full() });
+    (sc(w), sc(h))
+}
+
+pub(crate) fn start_full_size_px() -> (i32, i32) {
+    (sc(start_w()), sc(start_h_full()))
+}
+
+#[derive(Clone)]
+pub(crate) struct GraphHit {
+    pub name: String,
+    pub path: Vec<u16>,
+    pub path_str: String,
+    pub is_store: bool,
+    pub icon: HICON,
+}
+
+/// Polls completed background icon extractions for overlays that don't own `START_HW`.
+pub(crate) unsafe fn graph_poll_icons() -> bool {
+    drain_ready_icons()
+}
+
+/// Queries Start's indexed app list (including Steam games, pinyin, wrong-layout fallback and typo suggestions)
+/// for the Graph Search overlay. Returns `(top_hits, optional_typo_suggestion)`.
+pub(crate) unsafe fn graph_query(raw_q: &str, max_results: usize) -> (Vec<GraphHit>, Option<(String, String)>) {
+    let _ = drain_ready_icons();
+    if lock_apps().is_empty() {
+        load_apps();
+    }
+    let q = raw_q.trim().to_lowercase();
+    if q.is_empty() {
+        return (Vec::new(), None);
+    }
+    let fq = flip_layout(&q);
+    let q_chars = q.chars().count();
+    let fq_chars = fq.chars().count();
+    let same_layout = fq == q;
+    let apps = lock_apps();
+    let mut ranked: Vec<(u8, u32, u8, usize)> = winrust_common::usage::with(|usage_map| {
+        apps.iter()
+            .enumerate()
+            .filter(|(_, a)| !a.is_group)
+            .filter_map(|(i, a)| {
+                let s = winrust_common::apps::score_pre(&a.lower, &a.initials, &q, q_chars)
+                    .or_else(|| {
+                        a.pinyin
+                            .iter()
+                            .filter_map(|(full, ini)| winrust_common::apps::score_pre(full, ini, &q, q_chars))
+                            .min()
+                            .map(|s| s + 4)
+                    })
+                    .or_else(|| {
+                        if same_layout {
+                            None
+                        } else {
+                            winrust_common::apps::score_pre(&a.lower, &a.initials, &fq, fq_chars).map(|s| s + 4)
+                        }
+                    })?;
+                let u = usage_map.get(&a.lower).copied().unwrap_or(0);
+                Some((winrust_common::apps::rank_level(s), u32::MAX - u, s, i))
+            })
+            .collect()
+    });
+    ranked.sort_unstable();
+    let req_px = icon_px().max(sc(48));
+    let mut hits = Vec::with_capacity(ranked.len().min(max_results));
+    ICONS.with_borrow(|m| {
+        for &(_, _, _, idx) in ranked.iter().take(max_results) {
+            if let Some(a) = apps.get(idx) {
+                let icon = m.get(&a.path).copied().unwrap_or(null_mut());
+                if icon.is_null() {
+                    enqueue_icon(a.path.clone(), req_px);
+                }
+                hits.push(GraphHit {
+                    name: a.name.clone(),
+                    path: a.path.clone(),
+                    path_str: a.path_str.clone(),
+                    is_store: a.is_store,
+                    icon,
+                });
+            }
+        }
+    });
+    let suggestion = if hits.is_empty() && q_chars >= 2 {
+        winrust_common::usage::with(|usage_map| {
+            let iter = apps
+                .iter()
+                .filter(|a| !a.is_group)
+                .map(|a| (a.name.as_str(), a.lower.as_str(), usage_map.get(&a.lower).copied().unwrap_or(0)));
+            winrust_common::apps::best_typo_suggestion(raw_q.trim(), iter)
+                .map(|(display, word, _)| (word, display.to_string()))
+        })
+    } else {
+        None
+    };
+    (hits, suggestion)
+}
+
+/// Launches a match returned by `graph_query`, keeping Start's recent & usage ranking in sync.
+pub(crate) unsafe fn graph_launch(hit: &GraphHit) {
+    if let Some(app) = lock_apps().iter().find(|a| !a.is_group && a.path == hit.path).cloned() {
+        note_windows_recent_launch(&app);
+        if app.is_store
+            || winrust_common::apps::is_steam_game_url(&app.path_str)
+            || app.path_str.to_ascii_lowercase().ends_with(".url")
+        {
+            bump_name(&app.name);
+        }
+        open(&app.path);
+        return;
+    }
+    if hit.is_store
+        || winrust_common::apps::is_steam_game_url(&hit.path_str)
+        || hit.path_str.to_ascii_lowercase().ends_with(".url")
+    {
+        bump_name(&hit.name);
+    }
+    open(&hit.path);
+}
+
+/// Launches the app suggested by a typo correction name.
+pub(crate) unsafe fn graph_launch_by_name(app_name: &str) -> bool {
+    let app = lock_apps()
+        .iter()
+        .find(|a| !a.is_group && a.name == app_name)
+        .cloned();
+    let Some(app) = app else { return false };
+    note_windows_recent_launch(&app);
+    if app.is_store
+        || winrust_common::apps::is_steam_game_url(&app.path_str)
+        || app.path_str.to_ascii_lowercase().ends_with(".url")
+    {
+        bump_name(&app.name);
+    }
+    open(&app.path);
+    true
+}
+
+pub(crate) fn toggle_quick() {
+    if opt(Opt::GraphQuick) != 0 {
+        if FLY.get() == Some(Kind::Quick) && unsafe { IsWindow(FH.get()) } != 0 {
+            close();
+        }
+        unsafe { crate::graph_quick::toggle() };
+        return;
+    }
+    if crate::graph_quick::is_open() {
+        unsafe { crate::graph_quick::close() };
+    }
+    toggle(Kind::Quick);
+}
+
+pub(crate) struct QuickTileView {
+    pub id: u8,
+    pub glyph: &'static str,
+    pub label: String,
+    pub sub: String,
+    pub on: bool,
+    pub wifi_signal: Option<i32>,
+    pub has_more: bool,
+}
+
+pub(crate) struct QuickSnapshot {
+    pub tiles: Vec<QuickTileView>,
+    pub bright: i32,
+    pub vol: i32,
+    pub muted: bool,
+    pub output_name: String,
+    pub media_title: String,
+    pub media_artist: String,
+    pub media_playing: bool,
+    pub media_present: bool,
+    pub bat_pct: i32,
+    pub bat_ac: bool,
+}
+
+pub(crate) unsafe fn quick_snapshot() -> QuickSnapshot {
+    let (q, states, faces) = tile_faces();
+    let vis = visible_tiles();
+    let tiles = vis
+        .into_iter()
+        .map(|id| {
+            let (glyph, label, sub) = faces[id as usize].clone();
+            let has_more = matches!(id, 0 | 1 | 6);
+            QuickTileView {
+                id,
+                glyph,
+                label,
+                sub,
+                on: states[id as usize],
+                wifi_signal: if id == 0 { Some(q) } else { None },
+                has_more,
+            }
+        })
+        .collect();
+    let (vol, muted) = VOL.get();
+    let (bat_pct, bat_ac) = BAT.get();
+    let output_name = crate::OUTPUT_NAME.with_borrow(|n| {
+        if n.is_empty() { output_title().to_string() } else { n.clone() }
+    });
+    let (media_present, media_title, media_artist, media_playing) = match crate::quick::MEDIA.lock().unwrap().as_ref() {
+        Some(m) => (true, m.title.clone(), m.artist.clone(), m.playing),
+        None => (false, String::new(), String::new(), false),
+    };
+    QuickSnapshot {
+        tiles,
+        bright: BRIGHT.get(),
+        vol,
+        muted,
+        output_name,
+        media_title,
+        media_artist,
+        media_playing,
+        media_present,
+        bat_pct,
+        bat_ac,
+    }
+}
+
+static GQ_PENDING: Mutex<Option<(QuickState, i32, NetworkSnapshot)>> = Mutex::new(None);
+
+pub(crate) unsafe fn quick_refresh_bg(notify_hwnd: HWND, msg: u32) {
+    let hw_raw = notify_hwnd as isize;
+    std::thread::spawn(move || {
+        let qs = QuickState::read();
+        let br = read_brightness();
+        let nets = read_nets(false);
+        crate::quick::refresh();
+        if let Ok(mut slot) = GQ_PENDING.lock() {
+            *slot = Some((qs, br, nets));
+        }
+        let hw = hw_raw as HWND;
+        if IsWindow(hw) != 0 {
+            PostMessageW(hw, msg, 0, 0);
+        }
+    });
+}
+
+pub(crate) unsafe fn quick_apply_pending() {
+    if let Ok(mut slot) = GQ_PENDING.lock() && let Some((qs, br, nets)) = slot.take() {
+        QUICK_CACHE.set(qs);
+        if br >= 0 {
+            BRIGHT.set(br);
+        }
+        apply_networks(nets);
+    }
+    read_volume();
+}
+
+pub(crate) unsafe fn quick_poll_state() {
+    QUICK_CACHE.set(QuickState::read());
+    let br = read_brightness();
+    if br >= 0 {
+        BRIGHT.set(br);
+    }
+    read_volume();
+}
+
+fn wifi_is_on() -> bool {
+    if WIFI.get() >= 0 {
+        return true;
+    }
+    match crate::quick::wifi_on() {
+        Some(on) => on,
+        None => CONNECTING.with_borrow(|c| c.is_some()) || NETS.with_borrow(|n| !n.is_empty()),
+    }
+}
+
+pub(crate) unsafe fn quick_tile_action(id: u8) {
+    match id {
+        0 => wifi_radio(!wifi_is_on()),
+        1 => match crate::quick::bluetooth() {
+            Some(on) => crate::quick::set(false, !on),
+            None => {
+                crate::quick::refresh();
+                open(&wide("ms-settings:bluetooth"));
+                crate::graph_quick::close();
+            }
+        },
+        2 => {
+            NET_READ.with_borrow_mut(ReadSlot::invalidate);
+            crate::quick::set(true, !crate::quick::airplane().unwrap_or(false));
+        }
+        3 => {
+            let mut pt: POINT = zeroed();
+            GetCursorPos(&mut pt);
+            let (nar, mag) = (crate::quick::running("Narrator.exe"), crate::quick::running("Magnify.exe"));
+            let (sticky, filter) = (crate::quick::sticky_keys(), crate::quick::filter_keys());
+            let items = vec![
+                MItem::new(t!("Экранный диктор", "Narrator", ja: "ナレーター", pt: "Narrador", zh: "讲述人", es: "Narrador", de: "Sprachausgabe", fr: "Narrateur", tr: "Ekran Okuyucusu", tw: "朗讀程式")).hint("Win+Ctrl+Enter").on(nar),
+                MItem::new(t!("Экранная лупа", "Magnifier", ja: "拡大鏡", pt: "Lupa", zh: "放大镜", es: "Lupa", de: "Bildschirmlupe", fr: "Loupe", tr: "Büyüteç", tw: "放大鏡")).hint("Win +/Esc").on(mag),
+                MItem::new(t!("Залипание клавиш", "Sticky keys", ja: "固定キー機能", pt: "Teclas de Aderência", zh: "粘滞键", es: "Teclas especiales", de: "Einrastfunktion", fr: "Touches rémanentes", tr: "Yapışkan Tuşlar", tw: "相黏鍵")).on(sticky).sep(),
+                MItem::new(t!("Фильтрация ввода", "Filter keys", ja: "フィルター キー機能", pt: "Teclas de Filtro", zh: "筛选键", es: "Teclas filtro", de: "Anschlagverzögerung", fr: "Touches filtres", tr: "Filtre Tuşları", tw: "篩選鍵")).on(filter),
+            ];
+            crate::graph_quick::close();
+            menu(pt.x, None, items, move |i| match i {
+                0 => keys(&[VK_LWIN, VK_CONTROL, VK_RETURN]),
+                1 => keys(if mag { &[VK_LWIN, VK_ESCAPE] } else { &[VK_LWIN, VK_OEM_PLUS] }),
+                2 => crate::quick::set_keys(false, !sticky),
+                _ => crate::quick::set_keys(true, !filter),
+            });
+        }
+        4 => {
+            crate::quick::set_energy_saver(!crate::quick::energy_saver());
+            QUICK_CACHE.set(QuickState::read());
+        }
+        5 => {
+            crate::graph_quick::close();
+            keys(&[VK_LWIN, VK_CONTROL, b'L' as u16]);
+        }
+        6 => match crate::quick::hotspot() {
+            Some(on) => crate::quick::set_hotspot(!on),
+            None => {
+                open(&wide("ms-settings:network-mobilehotspot"));
+                crate::graph_quick::close();
+            }
+        },
+        7 => {
+            if !crate::quick::set_night_light(!crate::quick::night_light().unwrap_or(false)) {
+                open(&wide("ms-settings:nightlight"));
+                crate::graph_quick::close();
+            } else {
+                QUICK_CACHE.set(QuickState::read());
+            }
+        }
+        8 => {
+            crate::graph_quick::close();
+            let _ = std::process::Command::new("DisplaySwitch.exe").spawn();
+        }
+        9 => {
+            if !crate::quick::toggle_vpn() {
+                open(&wide("ms-settings:network-vpn"));
+                crate::graph_quick::close();
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) unsafe fn quick_tile_more(id: u8) {
+    crate::graph_quick::close();
+    match id {
+        0 => toggle(Kind::Wifi),
+        1 => toggle(Kind::Bt),
+        6 => { open(&wide("ms-settings:network-mobilehotspot")); }
+        _ => {}
+    }
+}
+
+pub(crate) unsafe fn quick_set_brightness(v: i32) {
+    let clamped = v.clamp(0, 100);
+    BRIGHT.set(clamped);
+    set_brightness(clamped);
+}
+
+pub(crate) unsafe fn quick_set_volume(v: i32) {
+    set_volume(v.clamp(0, 100));
+}
+
+pub(crate) unsafe fn quick_toggle_mute() {
+    toggle_mute();
+}
+
+pub(crate) unsafe fn quick_open_outputs() {
+    crate::graph_quick::close();
+    output_menu(false);
+}
+
+pub(crate) unsafe fn quick_open_mixer() {
+    crate::graph_quick::close();
+    let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
+    let _ = Command::new(windows.join(r"System32\SndVol.exe")).creation_flags(NO_WINDOW).spawn();
+}
+
+pub(crate) unsafe fn quick_media(j: i32) {
+    if crate::quick::MEDIA.lock().unwrap().is_some() {
+        crate::quick::media(j.clamp(0, 2) as u8);
+    }
+}
+
+pub(crate) unsafe fn quick_open_settings() {
+    crate::graph_quick::close();
+    open(&wide("ms-settings:"));
+}
+
+pub(crate) unsafe fn quick_night_menu() {
+    let mut pt: POINT = zeroed();
+    GetCursorPos(&mut pt);
+    let now = if crate::quick::night_light() == Some(true) { crate::quick::night_kelvin() } else { 0 };
+    let mut items = vec![MItem::new(t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉")).on(now == 0)];
+    items.extend(crate::quick::NIGHT_STEPS.iter().map(|&k| MItem::new(night_step_label(k)).on(now == k)));
+    items[1].sep = true;
+    crate::graph_quick::close();
+    menu(pt.x, None, items, |i| {
+        let k = i.checked_sub(1).and_then(|i| crate::quick::NIGHT_STEPS.get(i).copied()).unwrap_or(0);
+        std::thread::spawn(move || crate::quick::set_night_kelvin(k));
+    });
+}
+
+pub(crate) fn toggle_start() {
+    if opt(Opt::GraphSearch) != 0 {
+        if FLY.get() == Some(Kind::Start) && unsafe { IsWindow(FH.get()) } != 0 {
+            close();
+        }
+        unsafe { crate::graph_search::toggle() };
+        return;
+    }
+    if crate::graph_search::is_open() {
+        unsafe { crate::graph_search::close() };
+    }
+    if FLY.get() == Some(Kind::Start) && unsafe { IsWindow(FH.get()) } != 0 {
+        close();
+        return;
+    }
+    if !crate::mac() && opt(Opt::StartFromTop) != 0 {
+        unsafe { crate::island_morph::start_search() };
+    } else {
+        toggle(Kind::Start);
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn panel_radius_px() -> i32 {
+    match opt(Opt::PanelRadius) {
+        1 => 0,
+        2 => sc(8),
+        3 => sc(16),
+        4 => sc(24),
+        _ => sc(16),
+    }
+}
+
+/// Applies Windows 11 hardware anti-aliased rounded corners (and border color) to a flyout panel.
+unsafe fn apply_panel_corners(hw: HWND, w: i32, h: i32) {
+    if crate::mac() {
+        return;
+    }
+    let corner: i32 = match opt(Opt::PanelRadius) {
+        1 => 1, // DWMWCP_DONOTROUND
+        2 => 3, // DWMWCP_ROUNDSMALL
+        _ => 2, // DWMWCP_ROUND (hardware anti-aliased, works cleanly with Acrylic/Blur!)
+    };
+    let dwm_round = DwmSetWindowAttribute(hw, 33, &corner as *const i32 as _, 4) == 0;
+    let border_c: u32 = match opt(Opt::PanelBorder) {
+        1 => 0xFFFF_FFFE, // DWMWA_COLOR_NONE
+        2 => pal().accent,
+        3 => pal().line,
+        4 => mix(pal().bg, pal().text, 0.12),
+        _ => 0xFFFF_FFFF, // DWMWA_COLOR_DEFAULT
+    };
+    let _ = DwmSetWindowAttribute(hw, 34, &border_c as *const u32 as _, 4);
+    let pr = panel_radius_px();
+    SetWindowRgn(hw, if dwm_round || pr <= 0 { null_mut() } else { CreateRoundRectRgn(0, 0, w + 1, h + 1, pr, pr) }, 1);
+}
+
+/// Blits the top `w x h` slice of the panel's cached frosted Acrylic/Blur snapshot into `dc`.
+pub(super) unsafe fn draw_panel_backdrop(_hw: HWND, dc: HDC, w: i32, h: i32) -> bool {
+    PANEL_BG.with_borrow(|slot| {
+        let Some((bw, bh, px)) = slot.as_ref() else { return false };
+        if *bw != w || *bh < h || px.len() < (w.max(0) * h.max(0)) as usize {
+            return false;
+        }
+        let mut bi: BITMAPINFO = zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..zeroed()
+        };
+        SetDIBitsToDevice(dc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32, px.as_ptr() as _, &bi, DIB_RGB_COLORS) != 0
+    })
+}
+
+/// Pre-seeds the frosted backdrop snapshot before opening a panel from `island_morph`
+/// so the morph window itself is never captured into the panel's blurred background.
+pub(crate) fn seed_panel_bg(w: i32, h: i32, px: Vec<u32>) {
+    PANEL_BG.set(Some((w, h, px)));
+}
+
+/// Opens Quick Settings anchored directly beneath the Dynamic Island with a fast in-place fade.
+pub(crate) fn open_quick_from_island(x: i32, y: i32) {
+    if opt(Opt::GraphQuick) != 0 {
+        close_now();
+        unsafe { crate::graph_quick::open_anchored(x, y, true) };
+        return;
+    }
+    let pre = PANEL_BG.take();
+    close_now();
+    PANEL_BG.set(pre);
+    ISLAND_ANCHOR.set(Some((x, y)));
+    open_panel(Kind::Quick, None);
+    ISLAND_ANCHOR.set(None);
+}
+
+/// Opens Start/Search anchored near the top of the screen with a fast in-place fade.
+pub(crate) fn open_start_from_top(x: i32, y: i32) {
+    let pre = PANEL_BG.take();
+    close_now();
+    PANEL_BG.set(pre);
+    START_ANCHOR.set(Some((x, y)));
+    open_panel(Kind::Start, None);
+    START_ANCHOR.set(None);
+}
+
+/// Returns the currently open Start/Search window handle, or null if closed.
+pub(crate) fn start_hwnd() -> HWND {
+    START_HW.load(Relaxed) as HWND
+}
+
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
+    let was_island = FROM_ISLAND.replace(false);
+    let was_start_top = START_FROM_TOP.replace(false);
+    PANEL_BG.set(None);
     unsafe {
         close_pin_group(h, true);
         cancel_pin_drag(true);
@@ -855,6 +1405,9 @@ pub fn close() {
     }
     START_HW.store(0, Relaxed);
     READ_TARGET.store(0, Relaxed);
+    if was_island {
+        unsafe { crate::island::wake(); }
+    }
     if h.is_null() {
         return;
     }
@@ -866,10 +1419,12 @@ pub fn close() {
         }
         repaint_bar(); // the search pill drops the typed text
         kill_ghost();
+        GHOST_FROM_ISLAND.set(was_island || was_start_top);
         GHOST.set((h, now_ms(), FIN.get()));
         KillTimer(h, 1);
         KillTimer(h, 2);
-        SetTimer(h, 3, 15, None);
+        KillTimer(h, DISMISS_TIMER);
+        SetTimer(h, 3, 8, None);
     }
 }
 
@@ -887,8 +1442,13 @@ unsafe fn kill_ghost() {
 }
 
 fn opening_opacity(now: u64) -> f32 {
-    let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
+    let t = (now.saturating_sub(T0.get()) as f32 / 240.0).min(1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_out_back(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + 1.65 * u * u * u + 0.65 * u * u
 }
 
 /// One frame of a flyout fade: opening rises up from the bar while fading in, closing fades out while sinking back down.
@@ -910,17 +1470,27 @@ unsafe fn anim_step(hw: HWND) {
     if hw == g {
         let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
         let q = t * t;
+        let dir = if GHOST_FROM_ISLAND.get() { -1 } else { 1 };
         SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
-        SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + dir * (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
             kill_ghost();
         }
     } else if hw == FH.get() {
-        let p = opening_opacity(now);
-        SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        let from_top = FROM_ISLAND.get() || START_FROM_TOP.get();
+        let is_quick = FLY.get() == Some(Kind::Quick);
+        let dur = if from_top { 115.0 } else if is_quick { 240.0 } else { 220.0 };
+        let t = (now.saturating_sub(T0.get()) as f32 / dur).min(1.0);
+        let alpha_p = 1.0 - (1.0 - t).powi(3);
+        let slide_p = if is_quick && !from_top { ease_out_back(t) } else { alpha_p };
+        SetLayeredWindowAttributes(hw, 0, (alpha_p * 255.0) as u8, LWA_ALPHA);
         let (x, y) = FIN.get();
-        SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if now.saturating_sub(T0.get()) >= 220 {
+        let dir = if FIN_TOP.get() { -1 } else { 1 };
+        let dist = if is_quick { sc(38) } else { sc(14) };
+        let rise = if from_top { 0 } else { dir * ((1.0 - slide_p) * dist as f32).round() as i32 };
+        SetWindowPos(hw, null_mut(), x, y + rise, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if now.saturating_sub(T0.get()) >= dur as u64 {
+            SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             KillTimer(hw, 3);
         }
     } else {
@@ -931,6 +1501,10 @@ unsafe fn anim_step(hw: HWND) {
 /// toggle() for a click on the panel's own bar button. The click can deactivate the panel first (closing it), and a
 /// plain toggle then opened it again with its animation (#140): a panel of this kind closed that way just now stays closed.
 pub fn toggle_click(k: Kind) {
+    if k == Kind::Quick && opt(Opt::GraphQuick) != 0 {
+        unsafe { crate::graph_quick::toggle_click() };
+        return;
+    }
     let (dk, t) = DEACT.replace((None, 0));
     // the island's month closed by this click is not this button's panel: the bar's clock opens the whole calendar
     let island_month = k == Kind::Cal && CAL_MINI.get();
@@ -1017,9 +1591,7 @@ unsafe fn settle(x: i32, y: i32, w: i32, h: i32) {
     let glass = crate::mac(); // no slide-in, and the glass has its own corners
     let rise = if glass { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 }; // where the slide-in is now
     SetWindowPos(hw, null_mut(), x, y + rise, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    if !glass {
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
-    }
+    apply_panel_corners(hw, w, h);
     InvalidateRect(hw, null(), 0);
 }
 
@@ -1058,9 +1630,7 @@ unsafe fn resize_state_panel(hw: HWND, k: Kind) {
     // the glass does not rise as it fades in, and cuts its own corners (liquid.rs)
     let offset = if crate::mac() { 0 } else { ((1.0 - opening_opacity(now_ms())) * sc(14) as f32) as i32 };
     SetWindowPos(hw, null_mut(), x, y + offset, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    if !crate::mac() {
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
-    }
+    apply_panel_corners(hw, w, h);
 }
 
 unsafe fn begin_state_reads(hw: HWND, k: Kind) {
@@ -1078,6 +1648,10 @@ unsafe fn begin_state_reads(hw: HWND, k: Kind) {
 }
 
 pub fn toggle(k: Kind) {
+    if k == Kind::Quick && opt(Opt::GraphQuick) != 0 {
+        toggle_quick();
+        return;
+    }
     if k == Kind::Cal && CAL_MINI.replace(false) && FLY.get() == Some(Kind::Cal) {
         close(); // the island's month is open: the bar's clock asks for the whole calendar instead
     }
@@ -1134,6 +1708,9 @@ fn flyout_x(k: Kind, w: i32, sw: i32, bar_x: i32, bar_w: i32, start_left: bool, 
 }
 
 fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
+    if k != Kind::Quick && crate::graph_quick::is_open() {
+        unsafe { crate::graph_quick::close() };
+    }
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.
@@ -1142,7 +1719,16 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
     }
     // No debounce here: a Win press right after the panel closed (or while it is still fading out) must open it. The bar is
     // WS_EX_NOACTIVATE, so the click that closes the panel never comes back as a second toggle of its own.
+    let saved_seed = PANEL_BG.take();
     close();
+    let island_anchor = if k == Kind::Quick { ISLAND_ANCHOR.get() } else { None };
+    let start_anchor = if k == Kind::Start { START_ANCHOR.get() } else { None };
+    let top_anchor = island_anchor.or(start_anchor);
+    FROM_ISLAND.set(island_anchor.is_some());
+    START_FROM_TOP.set(start_anchor.is_some());
+    if top_anchor.is_some() {
+        PANEL_BG.set(saved_seed);
+    }
     crate::liquid::note("open: start");
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
@@ -1213,7 +1799,9 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         let (w, h) = size(k);
         let (w, h) = (sc(w), sc(h));
         let (ml, sw) = (crate::barmon::left(), crate::barmon::width());
-        let x = if vert() {
+        let x = if let Some((ax, _)) = top_anchor {
+            ax
+        } else if vert() {
             side_x(w)
         } else {
             let (bx, bw) = crate::bar_x_w();
@@ -1224,13 +1812,20 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
         // showed on a side bar (#271)
         let (mt, mh) = (crate::barmon::top(), crate::barmon::height());
-        let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(mt + mh - h - sc(8)).max(mt + sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
+        let fy = if let Some((_, ay)) = top_anchor {
+            ay
+        } else if vert() && k == Kind::Menu {
+            (MENU_X.get() - h / 2).min(mt + mh - h - sc(8)).max(mt + sc(8))
+        } else {
+            pop_y(h) // above the bar (below it at the top of the screen)
+        };
         // the macOS style: glass, so not layered (DWM blurs only behind plain windows), and no fade: it is there at once
         let glass = crate::mac();
+        let initial_rise = if glass || top_anchor.is_some() { 0 } else { sc(14) };
         // per-monitor aware (the thread's mode when it is made decides): on a monitor with another scale than the primary one
         // it is drawn at that scale (`move_to_bar`), not stretched; on the primary one a pixel is the same either way
         let dpi_ctx = windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(-4isize as _);
-        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if glass { 0 } else { WS_EX_LAYERED }, class.as_ptr(), null(), WS_POPUP, x, if glass { fy } else { fy + sc(14) }, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if glass { 0 } else { WS_EX_LAYERED }, class.as_ptr(), null(), WS_POPUP, x, fy + initial_rise, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(dpi_ctx);
         if hw.is_null() { return; }
         if quiet {
@@ -1255,11 +1850,30 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             }
         }
         FIN.set((x, fy));
-        FIN_TOP.set(at_top());
+        FIN_TOP.set(top_anchor.is_some() || at_top());
         T0.set(now_ms());
         ICON_WAIT.set(false);
         if !glass {
-            SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+            let p_mode = opt(Opt::PanelAcrylic);
+            if matches!(p_mode, 1 | 2) {
+                let cap_h = if k == Kind::Start && opt(Opt::StartCompactSearch) != 0 { sc(start_h_full()) } else { h };
+                let cap_y = if k == Kind::Start && opt(Opt::StartCompactSearch) != 0 && top_anchor.is_none() && !at_top() {
+                    (fy + h - cap_h).max(mt + sc(8))
+                } else {
+                    fy
+                };
+                let already_seeded = top_anchor.is_some() && PANEL_BG.with_borrow(|s| s.as_ref().is_some_and(|(bw, bh, _)| *bw == w && *bh >= h));
+                if !already_seeded {
+                    let ta = crate::acrylic::bar_tint_alpha(p_mode, 0);
+                    let px = crate::acrylic::snapshot_rect(x, cap_y, w, cap_h, p_mode, pal().bg, ta);
+                    PANEL_BG.set(Some((w, cap_h, px)));
+                }
+            } else {
+                PANEL_BG.set(None);
+            }
+            apply_panel_corners(hw, w, h);
+        } else {
+            PANEL_BG.set(None);
         }
         FH.set(hw);
         FLY.set(Some(k));
@@ -1276,7 +1890,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             enqueue_missing_icons();
             T0.set(now_ms()); // start the fade with the complete list
         }
-        if k == Kind::Start || glass {
+        if k == Kind::Start || glass || top_anchor.is_some() {
             // The fade changes only opacity and position. Draw Start before it begins.
             // Glass: a layered window gets no paint message for being shown, so every panel but Start stayed empty
             // until its once-a-second refresh came round: up to a second of nothing after the click.
@@ -1289,7 +1903,13 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         if matches!(k, Kind::Quick | Kind::Wifi | Kind::Bt | Kind::Cal) {
             SetTimer(hw, 1, 1000, None);
         }
-        SetTimer(hw, 3, 15, None);
+        if top_anchor.is_some() {
+            // Flush latched press bits from the click that triggered the open morph.
+            let _ = GetAsyncKeyState(VK_LBUTTON as i32);
+            let _ = GetAsyncKeyState(VK_RBUTTON as i32);
+            SetTimer(hw, DISMISS_TIMER, 20, None);
+        }
+        SetTimer(hw, 3, 8, None);
     }
 }
 
@@ -1363,7 +1983,7 @@ unsafe fn launch(i: usize) -> bool {
         return false; // the panel stays
     }
     note_windows_recent_launch(&app);
-    if app.is_store {
+    if app.is_store || winrust_common::apps::is_steam_game_url(&app.path_str) || app.path_str.to_ascii_lowercase().ends_with(".url") {
         bump_name(&app.name); // open() counts only .lnk files
     }
     open(&app.path);
@@ -1434,7 +2054,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         }
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
-            0 => wifi_radio(WIFI.get() < 0),
+            0 => wifi_radio(!wifi_is_on()),
             5 => {
                 close();
                 keys(&[VK_LWIN, VK_CONTROL, b'L' as u16]); // live captions
@@ -1565,6 +2185,11 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::Link(i) => {
             link_go(i as usize);
             close();
+        }
+        Act::ApplySuggestion => {
+            if launch_suggested() {
+                close();
+            }
         }
         Act::Store => {
             if open_store() {
@@ -1828,7 +2453,7 @@ unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
         slider(y, b as f32 / 100.0, "\u{E706}", soft, None);
         y += 44;
     }
-    slider(y, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 }, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { BAD } else { pal().text }, Some(Act::Mute));
+    slider(y, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 }, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { crate::mute_icon_color() } else { pal().text }, Some(Act::Mute));
     // where the sound goes: the device's name in a capsule, a click lists the others to switch to
     if let Some(row) = at(Act::Outputs) {
         wash(dc, row, if hot(Act::Outputs) { 0.17 } else { 0.08 }, (row.bottom - row.top) / 2);
@@ -1878,7 +2503,7 @@ unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, 
         let pill = r(QM, h - QM - 36, QM + 94, h - QM);
         wash(dc, pill, 0.09, sc(18));
         SelectObject(dc, f_glyph);
-        text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QM + 10, h - QM - 36, QM + 38, h - QM), if ac { GOOD } else if pct <= 15 { BAD } else { pal().text }, DT_CENTER);
+        text(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(QM + 10, h - QM - 36, QM + 38, h - QM), crate::battery_icon_color(pct, ac), DT_CENTER);
         SelectObject(dc, f_semi);
         text(dc, &format!("{pct}%"), r(QM + 44, h - QM - 36, QM + 90, h - QM), pal().text, DT_LEFT);
     }
@@ -2164,12 +2789,16 @@ pub(super) unsafe fn menu_heads(dc: HDC, f_small: HFONT, line: u32) {
 /// name and state line.
 unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, String); TILES as usize]) {
     let q = WIFI.get();
+    let w_on = wifi_is_on();
+    let connecting = CONNECTING.with_borrow(|c| c.is_some());
     let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
     let wsub = match (q >= 0, ssid) {
         (true, Some(s)) => s,
         (true, None) => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線").into(),
-        _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").into(),
-        _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
+        _ if connecting => t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…", es: "Conectando…", de: "Verbindung…", fr: "Connexion…", tr: "Bağlanıyor…", tw: "正在連線…").into(),
+        _ if w_on && NETS.with_borrow(|n| n.is_empty()) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开", es: "Activado", de: "Ein", fr: "Activé", tr: "Açık", tw: "開啟").into(),
+        _ if w_on => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接", es: "No conectado", de: "Nicht verbunden", fr: "Non connecté", tr: "Bağlı değil", tw: "未連線").into(),
+        _ => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关", es: "Desactivado", de: "Aus", fr: "Désactivé", tr: "Kapalı", tw: "關閉").into(),
     };
     let QuickState { access: acc, saver: eco, night_light: night, night_k } = QUICK_CACHE.get();
     let (bt, air) = (crate::quick::bluetooth(), crate::quick::airplane());
@@ -2179,7 +2808,7 @@ unsafe fn tile_faces() -> (i32, [bool; TILES as usize], [(&'static str, String, 
         None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无", es: "Ninguno", de: "Keine", fr: "Aucun", tr: "Yok", tw: "無").to_string(),
     };
     let (hot, vpn) = (crate::quick::hotspot(), crate::quick::vpn());
-    let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true)];
+    let states = [w_on, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false, vpn == Some(true)];
     let vpn_sub = if crate::quick::vpn_connecting() { t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…", es: "Conectando…", de: "Verbindung wird hergestellt…", fr: "Connexion…", tr: "Bağlanıyor…", tw: "正在連線…").to_string() } else { onoff(vpn) };
     let tiles = [
         ("\u{E701}", "Wi‑Fi".to_string(), wsub),
@@ -2244,6 +2873,9 @@ unsafe fn query_changed(hw: HWND) {
     SCROLL.set(0);
     SCROLL_Y.set(0);
     SEL.set(0);
+    if opt(Opt::StartCompactSearch) != 0 {
+        resize_state_panel(hw, Kind::Start);
+    }
     find_loose_exes(hw);
 }
 
@@ -2321,6 +2953,32 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             } else {
                 DEACT.set((Some(k), now_ms()));
                 close();
+            }
+        }
+        WM_TIMER if wp == DISMISS_TIMER => {
+            if now_ms().saturating_sub(T0.get()) < 220 {
+                let _ = GetAsyncKeyState(VK_LBUTTON as i32);
+                let _ = GetAsyncKeyState(VK_RBUTTON as i32);
+                return 0;
+            }
+            let fg = GetForegroundWindow();
+            if !fg.is_null() && fg != hw {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(fg, &mut pid);
+                if pid != std::process::id() {
+                    close();
+                    return 0;
+                }
+            }
+            let clicked = ((GetAsyncKeyState(VK_LBUTTON as i32) as u16) | (GetAsyncKeyState(VK_RBUTTON as i32) as u16)) & 0x8001 != 0;
+            if clicked {
+                let (mut pt, mut r): (POINT, RECT) = (zeroed(), zeroed());
+                GetCursorPos(&mut pt);
+                GetWindowRect(hw, &mut r);
+                if pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom {
+                    close();
+                    return 0;
+                }
             }
         }
         WM_TIMER if wp == 6 => {
@@ -2562,6 +3220,9 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 ime::reset_query_caret();
                 QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
                 SCROLL.set(0);
+                if opt(Opt::StartCompactSearch) != 0 {
+                    resize_state_panel(hw, Kind::Start);
+                }
                 SCROLL_Y.set(0);
                 SEL.set(0);
                 CHOSEN.set(false);
@@ -2579,6 +3240,19 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_KEYDOWN if k == Kind::Start && !crate::mac() && OPEN_PIN_GROUP.get().is_some() && matches!(wp as u16, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
             if move_pin_group_sel(wp) {
+                InvalidateRect(hw, null(), 0);
+            }
+        }
+        WM_KEYDOWN if k == Kind::Start && wp as u16 == VK_TAB && !ime::composing() => {
+            if let Some((word, _)) = search_suggestion() {
+                QUERY.set(word);
+                ime::reset_query_caret();
+                QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
+                CHOSEN.set(false);
+                SEL.set(0);
+                SCROLL.set(0);
+                SCROLL_Y.set(0);
+                query_changed(hw);
                 InvalidateRect(hw, null(), 0);
             }
         }
@@ -2666,7 +3340,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             return 0;
                         }
                     } else if !crate::mac() {
-                        if activate_start_sel(size(Kind::Start).0) {
+                        if activate_start_sel(size(Kind::Start).0) || launch_suggested() {
                             close();
                             return 0;
                         }

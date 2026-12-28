@@ -374,16 +374,19 @@ fn title() -> &'static str {
 }
 
 /// (glyph, name, what it holds) of each section, in order.
-fn sections() -> [(&'static str, &'static str, &'static str); 9] {
+fn sections() -> [(&'static str, &'static str, &'static str); 12] {
     [
-        ("\u{E790}", t!("Тема и цвета", "Theme and colors", ja: "テーマと色", pt: "Tema e cores", zh: "主题与颜色", es: "Tema y colores", de: "Design und Farben", fr: "Thème et couleurs", tr: "Tema ve renkler", tw: "佈景主題與色彩", ko: "테마 및 색상"), t!("Готовый вид панели и окон и ваши цвета поверх него", "A ready-made look for the bar and windows, and your colors on top", ja: "バーとウィンドウのできあいの外観と、その上に適用する色", pt: "Uma aparência pronta para a barra e as janelas, e suas cores por cima", zh: "任务栏和窗口的现成外观，以及在其上的自定义颜色", es: "Un aspecto listo para la barra y las ventanas, y tus colores encima", de: "Ein fertiges Aussehen für Leiste und Fenster, darüber Ihre Farben", fr: "Une apparence prête à l’emploi pour la barre et les fenêtres, personnalisée avec vos couleurs", tr: "Çubuk ve pencereler için hazır görünüm; üstüne kendi renklerini ekle", tw: "工作列與視窗的現成外觀，以及套用在其上的自訂色彩", ko: "작업 표시줄과 창의 기본 모양 및 사용자 지정 색상")),
+        ("\u{E790}", t!("Тема и цвета", "Theme and colors", ja: "テーマと色", pt: "Tema e cores", zh: "主题与颜色", es: "Tema y colores", de: "Design und Farben", fr: "Thème et couleurs", tr: "Tema ve renkler", tw: "佈景主題與色彩", ko: "테마 및 색상"), t!("Готовый вид панели и окон и ваши цвета поверх него", "A ready-made look for the bar and windows, and your colors on top", ja: "バーとウィンドウのできあいの外観と、その上に適用する色", pt: "Uma aparência pronta para a barra e as janelas, e suas cores por cima", zh: "任务栏和窗口的现成外观，以及在其上的自定义颜色", es: "Un aspecto listo para la barra y las ventanas, y tus colores encima", de: "Ein fertiges Aussehen für Leiste und Fenster, darüber Ihre Farben", fr: "Une apparence prête à l’emploi pour la barra et les fenêtres, personnalisée avec vos couleurs", tr: "Çubuk ve pencereler için hazır görünüm; üstüne kendi renklerini ekle", tw: "工作列與視窗的現成外觀，以及套用在其上的自訂色彩", ko: "작업 표시줄과 창의 기본 모양 및 사용자 지정 색상")),
         ("\u{E8F1}", t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观", es: "Aspectos guardados", de: "Gespeicherte Designs", fr: "Apparences enregistrées", tr: "Kayıtlı görünümler", tw: "已儲存的外觀", ko: "저장된 모양"), t!("Свои наборы на любое настроение", "Your own looks for any mood", ja: "気分に合わせたオリジナルの外観", pt: "Suas próprias aparências para qualquer humor", zh: "随心保存自己的外观", es: "Tus propias apariencias para cada momento", de: "Eigene Designs für jede Stimmung", fr: "Vos apparences, selon vos envies", tr: "Her ruh hâline bir görünüm", tw: "依心情儲存自己的外觀", ko: "원하는 모양을 저장하고 다시 사용")),
         ("\u{E740}", t!("Положение и размер", "Position and size", ja: "位置とサイズ", pt: "Posição e tamanho", zh: "位置与大小", es: "Posición y tamaño", de: "Position und Größe", fr: "Position et taille", tr: "Konum ve boyut", tw: "位置與大小", ko: "위치 및 크기"), t!("У какого края экрана и насколько крупно", "Which edge of the screen, and how big", ja: "画面のどの端に置くか、どのくらいの大きさか", pt: "Em qual borda da tela e de que tamanho", zh: "位于屏幕哪一边，以及大小", es: "En qué borde de la pantalla y de qué tamaño", de: "An welchem Bildschirmrand und wie groß", fr: "Bord de l’écran et dimensions", tr: "Ekranın hangi kenarında, ne kadar büyük?", tw: "螢幕的哪一側，以及大小", ko: "작업 표시줄을 둘 화면 가장자리와 크기")),
         ("\u{E8A9}", t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮", es: "Botones de la barra", de: "Schaltflächen in der Leiste", fr: "Boutons de la barre", tr: "Çubuktaki düğmeler", tw: "工作列按鈕", ko: "작업 표시줄 버튼"), t!("Где они стоят и какие видны", "Where they sit and which are shown", ja: "ボタンの位置と表示するもの", pt: "Onde ficam e quais aparecem", zh: "按钮的位置以及显示哪些", es: "Dónde van y cuáles se muestran", de: "Wo sie stehen und welche angezeigt werden", fr: "Leur position et ceux qui sont affichés", tr: "Nerede duracaklar ve hangileri görünecek?", tw: "按鈕的位置與顯示項目", ko: "버튼 위치와 표시할 항목")),
         ("\u{E7F4}", t!("Окна и уведомления", "Windows and notifications", ja: "ウィンドウと通知", pt: "Janelas e notificações", zh: "窗口与通知", es: "Ventanas y notificaciones", de: "Fenster und Benachrichtigungen", fr: "Fenêtres et notifications", tr: "Pencereler ve bildirimler", tw: "視窗與通知", ko: "창 및 알림"), t!("Как ведут себя окна, мониторы и уведомления", "How windows, monitors and notifications behave", ja: "ウィンドウ、モニター、通知の動作", pt: "Como janelas, monitores e notificações se comportam", zh: "窗口、显示器和通知的行为", es: "Cómo se comportan las ventanas, los monitores y las notificaciones", de: "Wie sich Fenster, Monitore und Benachrichtigungen verhalten", fr: "Comportement des fenêtres, des écrans et des notifications", tr: "Pencereler, ekranlar ve bildirimler nasıl davransın?", tw: "視窗、顯示器與通知的運作方式", ko: "창, 모니터 및 알림 동작 설정")),
         ("\u{E7F8}", t!("Динамический остров", "Dynamic Island", ja: "ダイナミック アイランド", pt: "Ilha dinâmica", zh: "灵动岛"), t!("Капсула вверху экрана: часы, музыка, батарея", "A pill at the top of the screen: clock, music, battery", ja: "画面上部のピル: 時計、音楽、バッテリー", pt: "Uma cápsula no topo da tela: relógio, música, bateria", zh: "屏幕顶部的胶囊：时钟、音乐、电池")),
+        ("\u{E962}", t!("Жесты тачпада", "Touchpad gestures"), t!("Жесты 3 и 4 пальцами: обзор окон, свернуть всё", "3- and 4-finger swipes: multitasking view, minimize all")),
         ("\u{E722}", t!("Снимки экрана", "Screenshots"), t!("Клавиша, куда сохранять, формат и загрузка", "Hotkey, where to save, format and upload")),
         ("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言", es: "Idioma", de: "Sprache", fr: "Langue", tr: "Dil", tw: "語言", ko: "언어"), t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言", es: "El idioma de todos los programas de WinRust", de: "Die Sprache aller WinRust-Programme", fr: "Langue de tous les programmes WinRust", tr: "Tüm WinRust programlarının dili", tw: "所有 WinRust 程式的語言", ko: "모든 WinRust 프로그램의 언어")),
+        ("\u{E790}", t!("Стиль «Граф»", "Graph Style"), t!("Единый стиль для поиска, меню, панели и острова + скринтон", "Shared liquid-ink & halftone style for Search, Quick, Taskbar & Island")),
+        ("\u{E721}", t!("Поиск-граф", "Graph Search"), t!("Узлы букв, рёбра, стартовый блоб и список приложений", "Letter nodes, edges, start blob and suggestions card")),
         ("\u{E777}", t!("Сброс", "Reset", ja: "リセット", pt: "Restaurar", zh: "重置", es: "Restablecer", de: "Zurücksetzen", fr: "Réinitialiser", tr: "Sıfırla", tw: "重設", ko: "초기화"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留", es: "Tema, colores, barra. Los aspectos guardados se conservan", de: "Design, Farben, Leiste. Gespeicherte Designs bleiben erhalten", fr: "Thème, couleurs et barre. Les apparences enregistrées sont conservées", tr: "Tema, renkler ve çubuk sıfırlanır. Kayıtlı görünümler kalır", tw: "佈景主題、色彩、工作列。已儲存的外觀會保留", ko: "테마, 색상, 작업 표시줄을 초기화합니다. 저장한 모양은 유지됩니다.")),
     ]
 }
@@ -431,7 +434,7 @@ pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
     if !GetPropW(hwnd, crate::wide("liquid").as_ptr()).is_null() {
         return;
     }
-    layer(hwnd, i18n::style::bar_opacity() < 100);
+    layer(hwnd, opt(Opt::BarAcrylic) == 0 && (i18n::style::bar_opacity() < 100 || crate::screentone::dissolve_active_for_bar()));
 }
 
 fn pct(v: impl std::fmt::Display) -> String {
@@ -607,21 +610,255 @@ unsafe fn shot_rows() -> Vec<Row> {
     v
 }
 
+fn write_appdata_opt(name: &str, val: &str) {
+    let _ = std::fs::write(crate::appdata_file(name), val);
+}
+
+unsafe fn refresh_switcher() {
+    if IsWindowVisible(SWWND.get()) != 0 {
+        sw_layout(SWWND.get());
+        InvalidateRect(SWWND.get(), null(), 0);
+    }
+}
+
+unsafe fn set_global_acrylic(mode: u32) {
+    let sub = mode.min(2);
+    crate::set_opt(Opt::BarAcrylic, mode);
+    crate::set_opt(Opt::IslandAcrylic, sub);
+    crate::set_opt(Opt::PanelAcrylic, sub);
+    crate::set_opt(Opt::SwBackdrop, sub);
+    write_appdata_opt("topbar-explorer-acrylic.txt", if mode > 0 { "1" } else { "0" });
+    relook(true);
+    island::update();
+    refresh_switcher();
+}
+
+unsafe fn set_global_tint(pct: u32) {
+    crate::set_opt(Opt::BarAcrylicTint, pct);
+    crate::set_opt(Opt::IslandOpacity, pct);
+    crate::set_opt(Opt::SwOpacity, pct);
+    write_appdata_opt("topbar-explorer-tint.txt", &pct.to_string());
+    relook(true);
+    island::update();
+    refresh_switcher();
+}
+
+fn global_corners_val() -> u32 {
+    match (opt(Opt::BarCorners), opt(Opt::IslandRadius), opt(Opt::PanelRadius)) {
+        (0, 0, 0) => 0,
+        (1, 1, 1) => 1,
+        (3, 2, 2) => 2,
+        (2, 3, 3) => 3,
+        (2, 5, 4) => 4,
+        _ => 0,
+    }
+}
+
+unsafe fn set_global_corners(c: u32) {
+    let (bc, bbr, ir, pr, ec) = match c {
+        1 => (1, 1, 1, 1, "1"), // Square (0px)
+        2 => (3, 3, 2, 2, "2"), // Subtle (8px)
+        3 => (2, 4, 3, 3, "2"), // Rounded (16px)
+        4 => (2, 5, 5, 4, "2"), // Soft / Pill (24px)
+        _ => (0, 0, 0, 0, "0"), // Auto
+    };
+    crate::set_opt(Opt::BarCorners, bc);
+    crate::set_opt(Opt::BarBtnRadius, bbr);
+    crate::set_opt(Opt::IslandRadius, ir);
+    crate::set_opt(Opt::PanelRadius, pr);
+    write_appdata_opt("topbar-explorer-corners.txt", ec);
+    relook(true);
+    island::update();
+}
+
+unsafe fn set_global_border(b: u32) {
+    crate::set_opt(Opt::BarBorder, b);
+    crate::set_opt(Opt::PanelBorder, b);
+    crate::set_opt(Opt::IslandBorder, if b == 4 { 3 } else { b });
+    relook(true);
+    island::update();
+}
+
+fn global_flat_on() -> bool {
+    opt(Opt::FlatBg) != 0 && opt(Opt::IslandFlat) != 0
+}
+
+unsafe fn set_global_flat(on: bool) {
+    let v = u32::from(on);
+    crate::set_opt(Opt::FlatBg, v);
+    crate::set_opt(Opt::IslandFlat, v);
+    crate::set_opt(Opt::NoBackdrop, v);
+    crate::set_opt(Opt::PanelNoBackdrop, v);
+    crate::set_opt(Opt::BarGradPct, if on { 1 } else { 0 });
+    relook(false);
+    island::update();
+}
+
+fn global_icon_colors_val() -> u32 {
+    match (opt(Opt::ClockColor), opt(Opt::MuteColor), opt(Opt::BatteryColor)) {
+        (1, 2, 2) => 1,
+        (2, 3, 3) => 2,
+        (0, 1, 1) => 3,
+        _ => 0,
+    }
+}
+
+unsafe fn set_global_icon_colors(c: u32) {
+    let (clk, mute, bat) = match c {
+        1 => (1, 2, 2), // Accent
+        2 => (2, 3, 3), // Secondary / Dim
+        3 => (0, 1, 1), // Primary text
+        _ => (0, 0, 0), // Default semantic
+    };
+    crate::set_opt(Opt::ClockColor, clk);
+    crate::set_opt(Opt::MuteColor, mute);
+    crate::set_opt(Opt::BatteryColor, bat);
+    relook(false);
+}
+
+/// Mirrors the chosen desktop-swap animation style into `%LOCALAPPDATA%\cyber-bg\config.txt` when present.
+fn sync_swap_anim_to_cyber_bg(kind: u32) {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let path = std::path::PathBuf::from(base).join("cyber-bg").join("config.txt");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let val = kind.min(4);
+    let mut found = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("swap_fx_anim=") {
+                found = true;
+                format!("swap_fx_anim={val}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(format!("swap_fx_anim={val}"));
+    }
+    let tmp = path.with_extension("txt.tmp");
+    if std::fs::write(&tmp, lines.join("\n") + "\n").is_ok() {
+        let _ = std::fs::rename(tmp, path);
+    }
+}
+
+fn hkcu_dword(sub: &str, name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let (mut val, mut sz) = (0u32, 4u32);
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(sub).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut val as *mut u32 as _,
+            &mut sz,
+        )
+    };
+    (ok == 0).then_some(val)
+}
+
+fn set_hkcu_dword(sub: &str, name: &str, val: u32, broadcast_theme: bool) {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            wide(sub).as_ptr(),
+            wide(name).as_ptr(),
+            REG_DWORD,
+            &val as *const u32 as _,
+            4,
+        );
+        if broadcast_theme {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                wide("ImmersiveColorSet").as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                200,
+                null_mut(),
+            );
+        }
+    }
+}
+
+unsafe fn pick_ui_font_dialog(hwnd: HWND, current: &str) -> Option<String> {
+    use windows_sys::Win32::{
+        Graphics::Gdi::LOGFONTW,
+        UI::Controls::Dialogs::{CF_INITTOLOGFONTSTRUCT, CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW},
+    };
+    let mut lf: LOGFONTW = zeroed();
+    lf.lfHeight = -16;
+    lf.lfWeight = 400;
+    for (dst, src) in lf.lfFaceName.iter_mut().zip(current.encode_utf16()) {
+        *dst = src;
+    }
+    let mut cf: CHOOSEFONTW = zeroed();
+    cf.lStructSize = size_of::<CHOOSEFONTW>() as u32;
+    cf.hwndOwner = hwnd;
+    cf.lpLogFont = &mut lf;
+    cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT;
+    if ChooseFontW(&mut cf) == 0 {
+        return None;
+    }
+    let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
+    let name = String::from_utf16_lossy(&lf.lfFaceName[..end]).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The rows of section `s`, with what each one does.
 unsafe fn rows(s: usize) -> Vec<Row> {
     use i18n::style::{self as st, ALL, PALS, Side, Theme};
+    const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    const DWM_KEY: &str = r"Software\Microsoft\Windows\DWM";
     match s {
         0 => {
-            let mut v = vec![head(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마"))];
-            if st::custom_colors().is_some() && !st::following_windows() {
-                v.push(Row::new(t!("Цвета вашего вида остаются при смене темы", "Your look's colors stay on when you switch the theme", ja: "テーマを切り替えても外観の色はそのままです", pt: "As cores da sua aparência continuam ao trocar o tema", zh: "切换主题时，外观的颜色保持不变"), Kind::Note, |_| {}));
-            }
-            for (k, &s) in ALL.iter().enumerate() {
-                v.push(radio(style_name(s), s == style(), move || {
-                    st::set_style(s);
-                    relook(false);
-                }).swatch(PALS[k].accent).hint(if s.beta() { "BETA" } else { "" }));
-            }
+            let mut v = vec![
+                head(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마")),
+                Row::new(
+                    tf!("Активная тема: {} (свои цвета)", "Active theme: {} (custom palette)", style_name(style())),
+                    Kind::Note,
+                    |_| {},
+                ),
+                choice(t!("Значки программ", "App icons"), &[
+                    (0u32, t!("A: стекло", "A: glass").to_string()),
+                    (1, t!("B: плитки", "B: tiles").to_string()),
+                    (2, t!("C: грани", "C: bevel").to_string()),
+                ], winrust_common::icons::variant() as u32, |x| {
+                    let _ = winrust_common::icons::try_set_variant(x as u8);
+                    st::broadcast();
+                }),
+                Row::new(t!("Шрифт интерфейса…", "UI font…"), Kind::Action, |_| {
+                    let cur = st::ui_face();
+                    if let Some(name) = unsafe { pick_ui_font_dialog(WIN.get(), cur) } {
+                        let _ = st::set_custom_ui_font(&name);
+                        unsafe { relook(true) };
+                    }
+                }).hint(st::ui_face().to_string()),
+                Row::new(t!("Сбросить шрифт интерфейса", "Reset UI font"), Kind::Action, |_| {
+                    let _ = st::set_custom_ui_font("");
+                    unsafe { relook(true) };
+                }).hint(t!("По умолчанию", "Default")),
+                toggle(t!("Тёмная тема для приложений (Windows)", "Dark theme for apps (Windows)"), hkcu_dword(PERSONALIZE, "AppsUseLightTheme").unwrap_or(1) == 0, || {
+                    let cur = hkcu_dword(PERSONALIZE, "AppsUseLightTheme").unwrap_or(1);
+                    set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", u32::from(cur == 0), true);
+                }),
+                toggle(t!("Тёмная тема для системы (Windows)", "Dark theme for system (Windows)"), hkcu_dword(PERSONALIZE, "SystemUsesLightTheme").unwrap_or(1) == 0, || {
+                    let cur = hkcu_dword(PERSONALIZE, "SystemUsesLightTheme").unwrap_or(1);
+                    set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", u32::from(cur == 0), true);
+                }),
+                toggle(t!("Эффекты прозрачности Windows", "Windows transparency effects"), hkcu_dword(PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0, || {
+                    let cur = hkcu_dword(PERSONALIZE, "EnableTransparency").unwrap_or(1);
+                    set_hkcu_dword(PERSONALIZE, "EnableTransparency", u32::from(cur == 0), true);
+                }),
+                toggle(t!("Акцентный цвет на заголовках окон", "Accent color on title bars"), hkcu_dword(DWM_KEY, "ColorPrevalence").unwrap_or(0) != 0, || {
+                    let cur = hkcu_dword(DWM_KEY, "ColorPrevalence").unwrap_or(0);
+                    set_hkcu_dword(DWM_KEY, "ColorPrevalence", u32::from(cur == 0), true);
+                }),
+            ];
             v.push(head(t!("Цвета поверх темы", "Colors on top of the theme", ja: "テーマの上に適用する色", pt: "Cores sobre o tema", zh: "在主题之上的颜色", es: "Colores sobre el tema", de: "Farben über dem Design", fr: "Couleurs personnalisées par-dessus le thème", tr: "Temanın üstüne renk ekle", tw: "覆蓋於佈景主題上的色彩", ko: "테마 색상 사용자 지정")));
             let names = [
                 t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景", es: "Fondo", de: "Hintergrund", fr: "Arrière-plan", tr: "Arka plan", tw: "背景", ko: "배경"),
@@ -650,6 +887,188 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 relook(false);
             }));
             v.push(toggle(t!("Прозрачный фон превью окон", "Transparent preview background", ja: "プレビューの背景を透過", pt: "Fundo transparente nas prévias", zh: "透明预览背景"), opt(Opt::PreviewGlass) != 0, || flip(Opt::PreviewGlass)));
+            v.push(head(t!("Единый стиль (панель, остров, меню, Win+Tab, Проводник)", "Global material, corners & colors (all WinRust)")));
+            v.push(Row::new(t!("Управляет сразу панелью, островом, Пуском, Win+A/N/V, Win+Tab и Проводником", "Applies globally to Bar, Island, Start, Win+A/N/V, Win+Tab and Explorer"), Kind::Note, |_| {}));
+            v.push(choice(t!("Эффект Acrylic / Blur (глобально)", "Acrylic / Blur VFX (global)"), &[
+                (0u32, t!("Выкл.", "Off").to_string()),
+                (1, "Acrylic".to_string()),
+                (2, "Blur".to_string()),
+                (3, "DWM".to_string()),
+            ], opt(Opt::BarAcrylic), |x| {
+                unsafe { set_global_acrylic(x) };
+            }));
+            v.push(choice(t!("Оттенок / непрозрачность Acrylic", "Acrylic tint / opacity (global)"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (40, "40%".to_string()),
+                (55, "55%".to_string()),
+                (70, "70%".to_string()),
+                (85, "85%".to_string()),
+                (95, "95%".to_string()),
+            ], opt(Opt::BarAcrylicTint), |x| {
+                unsafe { set_global_tint(x) };
+            }));
+            v.push(choice(t!("Скругление углов (глобально)", "Corner radius (global)"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, t!("Острые", "Square").to_string()),
+                (2, "8px".to_string()),
+                (3, "16px".to_string()),
+                (4, t!("Пилюля", "Pill").to_string()),
+            ], global_corners_val(), |x| {
+                unsafe { set_global_corners(x) };
+            }));
+            v.push(choice(t!("Рамка окон и панелей (глобально)", "Border style (global)"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, t!("Нет", "None").to_string()),
+                (2, t!("Акцент", "Accent").to_string()),
+                (3, t!("Линия", "Line").to_string()),
+                (4, t!("Тонкая", "Subtle").to_string()),
+            ], opt(Opt::BarBorder), |x| {
+                unsafe { set_global_border(x) };
+            }));
+            v.push(toggle(t!("Плоские поверхности без градиентов и узора", "Flat surfaces (no gradients or backdrop pattern)"), global_flat_on(), || {
+                unsafe { set_global_flat(!global_flat_on()) };
+            }));
+            v.push(toggle(t!("Эффект скринтона (вкл./выкл.)", "Enable screentone FX"), opt(Opt::ScreentoneMode) != 0, || {
+                let cur = opt(Opt::ScreentoneMode);
+                if cur != 0 {
+                    write_appdata_opt("topbar-screentone-last.txt", &cur.to_string());
+                    crate::set_opt(Opt::ScreentoneMode, 0);
+                } else {
+                    let saved = std::fs::read_to_string(crate::appdata_file("topbar-screentone-last.txt"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .filter(|&v| (1..=4).contains(&v))
+                        .unwrap_or(4);
+                    crate::set_opt(Opt::ScreentoneMode, saved);
+                }
+                unsafe {
+                    relook(false);
+                    island::update();
+                }
+            }));
+            v.push(choice(t!("Растровый эффект (Screentone 45°)", "Halftone screentone mode"), &[
+                (0u32, t!("Выкл.", "Off").to_string()),
+                (4, t!("Растворение", "Dissolve").to_string()),
+                (1, t!("Точки", "Dots").to_string()),
+                (2, t!("Кольца", "Contour").to_string()),
+                (3, t!("Градиент", "Gradient").to_string()),
+            ], opt(Opt::ScreentoneMode), |x| {
+                if x != 0 {
+                    write_appdata_opt("topbar-screentone-last.txt", &x.to_string());
+                }
+                crate::set_opt(Opt::ScreentoneMode, x);
+                unsafe {
+                    relook(false);
+                    island::update();
+                }
+            }));
+            v.push(choice(t!("Где применять скринтон", "Screentone target"), &[
+                (0u32, t!("Панель + Остров", "Both").to_string()),
+                (1, t!("Только панель", "Bar only").to_string()),
+                (2, t!("Только остров", "Island only").to_string()),
+            ], opt(Opt::ScreentoneTarget), |x| {
+                crate::set_opt(Opt::ScreentoneTarget, x);
+                unsafe {
+                    relook(false);
+                    island::update();
+                }
+            }));
+            v.push(choice(t!("Шаг сетки скринтона", "Screentone dot scale"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, "5px".to_string()),
+                (2, "7px".to_string()),
+                (3, "10px".to_string()),
+                (4, "13px".to_string()),
+            ], opt(Opt::ScreentoneScale), |x| {
+                crate::set_opt(Opt::ScreentoneScale, x);
+                relook(false);
+                island::update();
+            }));
+            v.push(choice(t!("Плотность / ширина затухания", "Screentone opacity / fade"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, "16%".to_string()),
+                (2, "28%".to_string()),
+                (3, "44%".to_string()),
+                (4, "62%".to_string()),
+                (5, "80%".to_string()),
+            ], opt(Opt::ScreentoneOpacity), |x| {
+                crate::set_opt(Opt::ScreentoneOpacity, x);
+                relook(false);
+                island::update();
+            }));
+            v.push(choice(t!("Цвет точек скринтона", "Screentone tint"), &[
+                (0u32, t!("Чернила темы", "Ink").to_string()),
+                (1, t!("Акцент", "Accent").to_string()),
+                (2, t!("Двойной контур", "Dual Rim").to_string()),
+            ], opt(Opt::ScreentoneTint), |x| {
+                crate::set_opt(Opt::ScreentoneTint, x);
+                relook(false);
+                island::update();
+            }));
+            v.push(choice(t!("Цвета часов и значков (глобально)", "Clock & status icon colors (global)"), &[
+                (0u32, t!("Авто", "Default").to_string()),
+                (1, t!("Акцент", "Accent").to_string()),
+                (2, t!("Вторичный", "Secondary").to_string()),
+                (3, t!("Текст", "Text").to_string()),
+            ], global_icon_colors_val(), |x| {
+                unsafe { set_global_icon_colors(x) };
+            }));
+            v.push(toggle(t!("Верхняя линия панели", "Top edge hairline"), opt(Opt::NoTopLine) == 0, || {
+                flip(Opt::NoTopLine);
+                relook(false);
+            }));
+            v.push(toggle(t!("Разделитель перед треем", "Tray separator line"), opt(Opt::NoSeparator) == 0, || {
+                flip(Opt::NoSeparator);
+                relook(false);
+            }));
+            v.push(toggle(t!("Подложка кнопок питания", "Power / keyboard pill backdrop"), opt(Opt::NoPowerPill) == 0, || {
+                flip(Opt::NoPowerPill);
+                relook(false);
+            }));
+            v.push(choice(t!("Яркость наведения", "Hover highlight strength"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, "35%".to_string()),
+                (2, "65%".to_string()),
+                (3, "100%".to_string()),
+                (4, t!("Выкл.", "Off").to_string()),
+            ], opt(Opt::HoverAlpha), |x| {
+                crate::set_opt(Opt::HoverAlpha, x);
+                relook(false);
+            }));
+            v.push(choice(t!("Подсветка активного окна", "Active app highlight"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, t!("Выкл.", "Off").to_string()),
+                (2, t!("Слабо", "Subtle").to_string()),
+                (3, t!("Ярко", "Strong").to_string()),
+            ], opt(Opt::ActiveGlow), |x| {
+                crate::set_opt(Opt::ActiveGlow, x);
+                relook(false);
+            }));
+            v.push(choice(t!("Скорость анимаций панели", "Bar animation speed"), &[
+                (0u32, t!("Обычная", "Normal").to_string()),
+                (1, t!("Быстрая", "Fast").to_string()),
+                (2, t!("Мгновенно", "Instant").to_string()),
+            ], opt(Opt::BarAnimSpeed), |x| crate::set_opt(Opt::BarAnimSpeed, x)));
+            v.push(head(t!("Шрифт интерфейса", "Interface font")));
+            let ui_fonts: &[(&str, &str)] = &[
+                ("", "Auto"),
+                ("Segoe UI Variable Display", "VarDisp"),
+                ("Bahnschrift", "Bahn"),
+                ("Cascadia Code", "Cascadia"),
+                ("Cascadia Mono", "Mono"),
+                ("Consolas", "Consolas"),
+                ("Calibri", "Calibri"),
+                ("Georgia", "Georgia"),
+            ];
+            let cur_font = st::custom_ui_font().unwrap_or_default();
+            let cur_fi = ui_fonts.iter().position(|(f, _)| *f == cur_font).unwrap_or(0) as u32;
+            let fopts: Vec<(u32, String)> = ui_fonts.iter().enumerate().map(|(i, (_, lbl))| (i as u32, lbl.to_string())).collect();
+            v.push(choice(t!("Шрифт интерфейса", "UI font"), &fopts, cur_fi, |idx| {
+                if let Some(&(face, _)) = ui_fonts.get(idx as usize) {
+                    let _ = st::set_custom_ui_font(face);
+                    relook(false);
+                }
+            }));
             v
         }
         1 => {
@@ -888,6 +1307,42 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     relook(true);
                 }));
             }
+            rows.push(choice(t!("Отступ дока от края", "Dock edge gap"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (1, "0".to_string()),
+                (2, "4".to_string()),
+                (3, "8".to_string()),
+                (4, "12".to_string()),
+                (5, "16".to_string()),
+                (6, "24".to_string()),
+            ], opt(Opt::DockGapPx), |v| {
+                crate::set_opt(Opt::DockGapPx, v);
+                relook(true);
+            }));
+            rows.push(choice(t!("Точная высота панели (px)", "Custom bar height (px)"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (32, "32".to_string()),
+                (36, "36".to_string()),
+                (40, "40".to_string()),
+                (44, "44".to_string()),
+                (48, "48".to_string()),
+                (56, "56".to_string()),
+                (64, "64".to_string()),
+            ], opt(Opt::BarHeightPx), |v| {
+                crate::set_opt(Opt::BarHeightPx, v);
+                relook(true);
+            }));
+            rows.push(choice(t!("Ширина панели (% экрана)", "Custom bar width (%)"), &[
+                (0u32, t!("Авто", "Auto").to_string()),
+                (45, "45%".to_string()),
+                (60, "60%".to_string()),
+                (75, "75%".to_string()),
+                (90, "90%".to_string()),
+                (100, "100%".to_string()),
+            ], opt(Opt::BarWidthPct), |v| {
+                crate::set_opt(Opt::BarWidthPct, v);
+                relook(true);
+            }));
             rows
         }
         3 => {
@@ -962,6 +1417,122 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 // this window stays one right click on the bar away
                 toggle(t!("Шестерёнка", "Settings gear", ja: "設定の歯車", pt: "Engrenagem", zh: "设置齿轮", es: "Engranaje de configuración", de: "Zahnrad für Einstellungen", fr: "Engrenage des paramètres", tr: "Ayar dişlisi", tw: "設定齒輪圖示", ko: "설정 톱니바퀴"), crate::opt(Opt::NoGear) == 0, tb(|| flip(Opt::NoGear))).hint(t!("эти настройки есть и по ПКМ на панели", "also on right-click on the bar", ja: "バーの右クリックでも開けます", pt: "também no botão direito da barra", zh: "右键任务栏也可打开", es: "también con clic derecho en la barra", de: "auch per Rechtsklick auf die Leiste", fr: "également par clic droit sur la barre", tr: "çubuğun sağ tık menüsünde de var", tw: "在工作列上按右鍵也可開啟", ko: "작업 표시줄을 우클릭해도 열 수 있습니다")),
                 toggle(t!("Корзина на панели", "Recycle Bin button", ja: "ごみ箱ボタン", pt: "Botão da Lixeira", zh: "回收站按钮", es: "Botón de la Papelera", de: "Papierkorb-Schaltfläche", fr: "Bouton Corbeille", tr: "Geri Dönüşüm Kutusu düğmesi", tw: "資源回收筒按鈕", ko: "휴지통 버튼"), crate::opt(Opt::RecycleBin) != 0, tb(|| flip(Opt::RecycleBin))),
+                choice(t!("Формат часов", "Clock format"), &[
+                    (0u32, t!("Время + дата", "Time + Date").to_string()),
+                    (1, t!("Время", "Time").to_string()),
+                    (2, t!("Секунды", "Seconds").to_string()),
+                ], opt(Opt::ClockFormat), |v| {
+                    crate::set_opt(Opt::ClockFormat, v);
+                    relook(true);
+                }),
+                choice(t!("Формат времени (12/24 ч)", "Clock 12h / 24h mode"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (1, "24h".to_string()),
+                    (2, "12h".to_string()),
+                ], opt(Opt::Clock24h), |v| {
+                    crate::set_opt(Opt::Clock24h, v);
+                    relook(true);
+                }),
+                choice(t!("День недели в часах", "Clock weekday"), &[
+                    (0u32, t!("Выкл.", "Off").to_string()),
+                    (1, t!("Кратко", "Short").to_string()),
+                    (2, t!("Полностью", "Full").to_string()),
+                ], opt(Opt::ClockWeekday), |v| {
+                    crate::set_opt(Opt::ClockWeekday, v);
+                    relook(true);
+                }),
+                choice(t!("Формат даты в часах", "Clock date style"), &[
+                    (0u32, t!("Системный", "System").to_string()),
+                    (1, "DD.MM.YYYY".to_string()),
+                    (2, "DD MMM".to_string()),
+                    (3, "YYYY-MM-DD".to_string()),
+                    (4, "MM/DD".to_string()),
+                ], opt(Opt::ClockDateStyle), |v| {
+                    crate::set_opt(Opt::ClockDateStyle, v);
+                    relook(true);
+                }),
+                choice(t!("Расположение часов", "Clock layout"), &[
+                    (0u32, t!("В 2 строки", "Stacked").to_string()),
+                    (1, t!("В 1 строку", "Single line").to_string()),
+                ], opt(Opt::ClockLayout), |v| {
+                    crate::set_opt(Opt::ClockLayout, v);
+                    relook(true);
+                }),
+                choice(t!("Насыщенность часов", "Clock weight"), &[
+                    (0u32, t!("Полужирный", "Semibold").to_string()),
+                    (1, t!("Обычный", "Regular").to_string()),
+                    (2, t!("Компактный", "Compact").to_string()),
+                ], opt(Opt::ClockWeight), |v| {
+                    crate::set_opt(Opt::ClockWeight, v);
+                    relook(true);
+                }),
+                Row::new(t!("Цвет часов задаётся глобально в разделе «Тема и цвета»", "Clock color is linked globally in Theme and colors"), Kind::Note, |_| {}),
+                choice(t!("Размер времени", "Clock time size"), &[
+                    (0u32, t!("Авто (15px)", "Auto (15px)").to_string()),
+                    (1, "12px".to_string()),
+                    (2, "14px".to_string()),
+                    (3, "16px".to_string()),
+                    (4, "18px".to_string()),
+                    (5, "20px".to_string()),
+                ], opt(Opt::ClockTimeSize), |v| {
+                    crate::set_opt(Opt::ClockTimeSize, v);
+                    relook(true);
+                }),
+                choice(t!("Размер даты", "Clock date size"), &[
+                    (0u32, t!("Авто (11px)", "Auto (11px)").to_string()),
+                    (1, "10px".to_string()),
+                    (2, "11px".to_string()),
+                    (3, "12px".to_string()),
+                    (4, "14px".to_string()),
+                ], opt(Opt::ClockDateSize), |v| {
+                    crate::set_opt(Opt::ClockDateSize, v);
+                    relook(true);
+                }),
+                choice(t!("Шрифт часов", "Clock font"), &[
+                    (0u32, t!("Системный UI", "UI font").to_string()),
+                    (1, "Segoe Variable".to_string()),
+                    (2, "Bahnschrift".to_string()),
+                    (3, "Cascadia Mono".to_string()),
+                    (4, "Consolas".to_string()),
+                    (5, "Georgia".to_string()),
+                    (6, "Calibri".to_string()),
+                ], opt(Opt::ClockFontIdx), |v| {
+                    crate::set_opt(Opt::ClockFontIdx, v);
+                    relook(true);
+                }),
+                choice(t!("Выравнивание часов", "Clock alignment"), &[
+                    (0u32, t!("По центру", "Center").to_string()),
+                    (1, t!("Справа", "Right").to_string()),
+                    (2, t!("Слева", "Left").to_string()),
+                ], opt(Opt::ClockAlign), |v| {
+                    crate::set_opt(Opt::ClockAlign, v);
+                    relook(false);
+                }),
+                choice(t!("Интервал строк часов", "Clock line spacing"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (1, t!("Плотный", "Tight").to_string()),
+                    (2, t!("Широкий", "Wide").to_string()),
+                ], opt(Opt::ClockGap), |v| {
+                    crate::set_opt(Opt::ClockGap, v);
+                    relook(false);
+                }),
+                choice(t!("Отступы часов", "Clock horizontal padding"), &[
+                    (0u32, t!("Авто (6px)", "Auto (6px)").to_string()),
+                    (1, t!("Компактный (3px)", "Compact (3px)").to_string()),
+                    (2, t!("Широкий (12px)", "Wide (12px)").to_string()),
+                ], opt(Opt::ClockPad), |v| {
+                    crate::set_opt(Opt::ClockPad, v);
+                    relook(true);
+                }),
+                choice(t!("Разделитель (1 строка)", "Single-line clock separator"), &[
+                    (0u32, t!("Пробел", "Space").to_string()),
+                    (1, "·".to_string()),
+                    (2, "—".to_string()),
+                    (3, "|".to_string()),
+                ], opt(Opt::ClockSep), |v| {
+                    crate::set_opt(Opt::ClockSep, v);
+                    relook(true);
+                }),
                 head(t!("Виджеты", "Widgets", ja: "ウィジェット", pt: "Widgets", zh: "小组件", tr: "Araçlar", tw: "小工具", ko: "위젯")),
                 choice(t!("Загрузка процессора", "Processor load", ja: "CPU 使用率", pt: "Uso do processador", zh: "处理器占用", es: "Carga del procesador", de: "Prozessorauslastung", fr: "Charge du processeur", tr: "İşlemci yükü", tw: "處理器使用率", ko: "CPU 사용량"), &cpu, crate::opt(Opt::CpuWidget), |v| {
                     crate::set_opt(Opt::CpuWidget, v);
@@ -986,6 +1557,36 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     crate::widgets::poll();
                     relook(true);
                 })).hint(t!("одна кнопка: процессор над памятью", "one pill: the processor over the memory", ja: "1 枚に: CPU の上にメモリ", pt: "um cartão: CPU sobre a memória", zh: "一张卡片：处理器在上，内存在下", es: "una tarjeta: CPU sobre la memoria", de: "eine Karte: Prozessor über dem Speicher", fr: "une carte : CPU au-dessus de la mémoire", tr: "tek kart: işlemci belleğin üstünde", tw: "一張卡片：處理器在上，記憶體在下", ko: "한 장: CPU 위, 메모리 아래")),
+                head(t!("Меню Пуск, поиск и панели", "Start menu, search and panels")),
+                choice(t!("Ширина меню Пуск (px)", "Start menu width (px)"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (460, "460".to_string()),
+                    (520, "520".to_string()),
+                    (560, "560".to_string()),
+                    (640, "640".to_string()),
+                    (720, "720".to_string()),
+                ], opt(Opt::StartWidthPx), |v| crate::set_opt(Opt::StartWidthPx, v)),
+                choice(t!("Высота строки в Пуске (px)", "Start row height (px)"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (32, "32".to_string()),
+                    (36, "36".to_string()),
+                    (40, "40".to_string()),
+                    (46, "46".to_string()),
+                    (52, "52".to_string()),
+                ], opt(Opt::StartRowHPx), |v| crate::set_opt(Opt::StartRowHPx, v)),
+                choice(t!("Стиль строки поиска", "Search bar style"), &[
+                    (0u32, t!("Пилюля", "Pill").to_string()),
+                    (1, t!("Мягкий", "Rounded").to_string()),
+                    (2, t!("Прямой", "Square").to_string()),
+                    (3, t!("Плоский", "Flat").to_string()),
+                ], opt(Opt::StartSearchStyle), |v| crate::set_opt(Opt::StartSearchStyle, v)),
+                Row::new(t!("Acrylic, углы, рамка и фон задаются глобально в «Тема и цвета»", "Acrylic, corners, border and backdrop are set globally in Theme and colors"), Kind::Note, |_| {}),
+                toggle(t!("Скрыть подписи «App» в Пуске", "Hide \"App\" badges in Start"), opt(Opt::StartNoBadges) != 0, || flip(Opt::StartNoBadges)),
+                toggle(t!("Скрыть заголовки букв в Пуске", "Hide letter headers in Start"), opt(Opt::StartNoHeaders) != 0, || flip(Opt::StartNoHeaders)),
+                toggle(t!("Скрыть нижнюю панель в Пуске", "Hide footer bar in Start"), opt(Opt::StartNoFoot) != 0, || flip(Opt::StartNoFoot)),
+                toggle(t!("Скрыть иконку клавиатуры в поиске", "Hide keyboard button in Start search"), opt(Opt::StartNoKbd) != 0, || flip(Opt::StartNoKbd)),
+                toggle(t!("Компактный поиск (скрыть список до ввода)", "Compact search bar (hide apps until typing)"), opt(Opt::StartCompactSearch) != 0, || flip(Opt::StartCompactSearch)),
+                toggle(t!("Открывать поиск сверху с анимацией острова", "Open Start / Search from top (organic blob)"), opt(Opt::StartFromTop) != 0, || flip(Opt::StartFromTop)),
             ]
         }
         4 => {
@@ -1046,6 +1647,36 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             toggle(t!("Alt+Tab: выбор окна мышью при наведении", "Alt+Tab: hovering picks a window", ja: "Alt+Tab: ポインターを重ねて選択", pt: "Alt+Tab: passar o mouse seleciona", zh: "Alt+Tab：鼠标悬停即选中", es: "Alt+Tab: pasar el ratón elige una ventana", de: "Alt+Tab: Zeigen wählt ein Fenster aus", fr: "Alt+Tab : survolez pour sélectionner une fenêtre", tr: "Alt+Tab: üzerine gelince pencereyi seç", tw: "Alt+Tab：滑鼠懸停即選取視窗", ko: "Alt+Tab에서 마우스를 올려 창 선택"), crate::opt(Opt::NoAltHover) == 0, || flip(Opt::NoAltHover)),
             head(t!("Уведомления", "Notifications", ja: "通知", pt: "Notificações", zh: "通知", es: "Notificaciones", de: "Benachrichtigungen", tr: "Bildirimler", tw: "通知", ko: "알림")),
             toggle(t!("Всплывают у часов (без Проводника)", "Pop up by the clock (without Explorer)", ja: "時計のそばに表示 (エクスプローラーなし)", pt: "Aparecem perto do relógio (sem o Explorer)", zh: "在时钟旁弹出（无资源管理器时）", es: "Aparecen junto al reloj (sin el Explorador)", de: "Erscheinen an der Uhr (ohne Explorer)", fr: "Afficher près de l’horloge (sans l’Explorateur)", tr: "Saatin yanında bildirim aç (Explorer olmadan)", tw: "在時鐘旁彈出（無檔案總管時）", ko: "Explorer 없이 시계 옆에 알림 표시"), crate::opt(Opt::NoToasts) == 0, || flip(Opt::NoToasts)),
+            toggle(t!("Win+A открывает быстрые настройки WinRust", "Win+A opens WinRust Quick Settings"), opt(Opt::NoWinA) == 0, || flip(Opt::NoWinA)),
+            toggle(t!("Win+N открывает календарь WinRust", "Win+N opens WinRust Calendar"), opt(Opt::NoWinN) == 0, || flip(Opt::NoWinN)),
+            toggle(t!("Win+V открывает буфер обмена WinRust", "Win+V opens WinRust Clipboard"), opt(Opt::NoWinV) == 0, || flip(Opt::NoWinV)),
+            toggle(t!("Скрыть системный индикатор громкости (с островом)", "Suppress Windows volume OSD (when Island is on)"), opt(Opt::KeepWinVolOsd) == 0, || flip(Opt::KeepWinVolOsd)),
+            choice(t!("Проводник (Win+E)", "File manager (Win+E)"), &[
+                (0u32, "Rust Explorer".to_string()),
+                (1, "EdenExplorer".to_string()),
+                (2, "Windows".to_string()),
+            ], opt(Opt::FileManagerApp), |v| crate::set_opt(Opt::FileManagerApp, v)),
+            choice(t!("Многозадачность (4 пальца вверх)", "Multitasking View (Task View)"), &[
+                (0u32, "WinRust".to_string()),
+                (1, "Windows".to_string()),
+            ], opt(Opt::UseWinTaskView), |v| crate::set_opt(Opt::UseWinTaskView, v)),
+            head(t!("Вид многозадачности (WinRust)", "Multitasking View appearance")),
+            Row::new(t!("Acrylic и прозрачность фона задаются глобально в «Тема и цвета»", "Backdrop style and opacity are set globally in Theme and colors"), Kind::Note, |_| {}),
+            choice(t!("Затемнение экрана позади", "Screen dim overlay"), &[
+                (0u32, t!("Выкл.", "Off").to_string()),
+                (1, "25%".to_string()),
+                (2, "45%".to_string()),
+                (3, "65%".to_string()),
+                (4, "80%".to_string()),
+            ], opt(Opt::SwDim), |v| {
+                crate::set_opt(Opt::SwDim, v);
+                unsafe {
+                    if IsWindowVisible(SWWND.get()) != 0 {
+                        sw_layout(SWWND.get());
+                        InvalidateRect(SWWND.get(), null(), 0);
+                    }
+                }
+            }),
             ]
         }
         5 => {
@@ -1063,6 +1694,48 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     crate::set_opt(Opt::IslandNotch, v);
                     island::update();
                 }),
+                toggle(t!("Плавные «ушки» к краю экрана (вырез)", "Organic curved notch ears"), opt(Opt::IslandOrganic) != 0, || {
+                    flip(Opt::IslandOrganic);
+                    island::update();
+                }),
+                choice(t!("Радиус изгиба к краю (px)", "Notch ear curve (px)"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (8, "8".to_string()),
+                    (14, "14".to_string()),
+                    (20, "20".to_string()),
+                    (28, "28".to_string()),
+                ], opt(Opt::IslandEarPx), |v| {
+                    crate::set_opt(Opt::IslandEarPx, v);
+                    island::update();
+                }),
+                choice(t!("Стиль часов острова", "Island clock style"), &[
+                    (0u32, t!("Обычный", "Default").to_string()),
+                    (1, t!("Акцент :", "Colon").to_string()),
+                    (2, t!("Двухцв.", "2-Tone").to_string()),
+                    (3, t!("Тонкий", "Light").to_string()),
+                    (4, "Mono".to_string()),
+                    (5, t!("Точка", "Dot").to_string()),
+                ], opt(Opt::IslandClockStyle), |v| {
+                    crate::set_opt(Opt::IslandClockStyle, v);
+                    island::update();
+                }),
+                toggle(t!("Показывать секунды в острове", "Show seconds on island"), opt(Opt::IslandShowSecs) != 0, || {
+                    flip(Opt::IslandShowSecs);
+                    island::update();
+                }),
+                choice(t!("Шрифт острова", "Island font"), &[
+                    (0u32, t!("Общий", "Global").to_string()),
+                    (1, "VarDisp".to_string()),
+                    (2, "Bahn".to_string()),
+                    (3, "Cascadia".to_string()),
+                    (4, "Consolas".to_string()),
+                    (5, "Georgia".to_string()),
+                    (6, "Treb".to_string()),
+                    (7, "Calibri".to_string()),
+                ], opt(Opt::IslandFontIdx), |v| {
+                    crate::set_opt(Opt::IslandFontIdx, v);
+                    island::update();
+                }),
                 choice(t!("В покое", "At rest"), &rests, crate::opt(Opt::IslandRest), |v| {
                     crate::set_opt(Opt::IslandRest, v);
                     island::update();
@@ -1075,17 +1748,160 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     flip(Opt::IslandStats);
                     island::update();
                 }),
+                choice(t!("Анимация смены стола", "Desktop switch FX style"), &[
+                    (0u32, t!("Шевроны", "Chevrons").to_string()),
+                    (1, t!("Волна", "Organic").to_string()),
+                    (2, t!("Скринтон", "Halftone").to_string()),
+                    (3, t!("Глитч", "Glitch").to_string()),
+                    (4, t!("Сдвиг", "Displace").to_string()),
+                ], opt(Opt::IslandSwapStyle), |v| {
+                    crate::set_opt(Opt::IslandSwapStyle, v);
+                    sync_swap_anim_to_cyber_bg(v);
+                    island::desk_switched_dir(1);
+                }),
                 choice(t!("Скорость анимации", "Animation speed", ja: "アニメーションの速度", pt: "Velocidade da animação", zh: "动画速度", cs: "Rychlost animace", es: "Velocidad de la animación", de: "Animationsgeschwindigkeit", fr: "Vitesse d’animation", tr: "Animasyon hızı", tw: "動畫速度", ko: "애니메이션 속도"), &speeds, crate::opt(Opt::IslandSpeed), |v| crate::set_opt(Opt::IslandSpeed, v)),
                 choice(t!("Задержка перед раскрытием", "Delay before it opens", ja: "開くまでの待ち時間", pt: "Atraso antes de abrir", zh: "展开前的延迟", cs: "Prodleva před otevřením", es: "Retraso antes de abrirse", de: "Verzögerung vor dem Öffnen", fr: "Délai avant l’ouverture", tr: "Açılmadan önceki gecikme", tw: "展開前的延遲", ko: "열리기 전 지연 시간"), &delays, crate::opt(Opt::IslandDelay), |v| crate::set_opt(Opt::IslandDelay, v)),
                 toggle(t!("Показывать и над полноэкранными приложениями", "Show over full-screen apps too", ja: "全画面アプリの上にも表示", pt: "Mostrar também sobre aplicativos em tela cheia", zh: "在全屏应用上也显示", cs: "Zobrazit i nad aplikacemi na celé obrazovce", es: "Mostrar también sobre aplicaciones a pantalla completa", de: "Auch über Vollbild-Apps anzeigen", fr: "Afficher aussi par-dessus les applications en plein écran", tr: "Tam ekran uygulamaların üzerinde de göster", tw: "在全螢幕應用程式上也顯示", ko: "전체 화면 앱 위에도 표시"), crate::opt(Opt::IslandFullscreen) != 0, || {
                     flip(Opt::IslandFullscreen);
                     island::update();
                 }),
-                Row::new(t!("Задержите указатель у верхнего края экрана, чтобы раскрыть; клик удерживает его на десять секунд, правый клик закрывает", "Rest the pointer on the top edge of the screen to open it; a click keeps it open for ten seconds, a right click closes it"), Kind::Note, |_| {}),
+                head(t!("Внешний вид и Acrylic", "Appearance and Acrylic")),
+                Row::new(t!("Acrylic, прозрачность, рамка, плоский вид и углы задаются глобально в «Тема и цвета»", "Acrylic, opacity, border, flat mode and corners are set globally in Theme and colors"), Kind::Note, |_| {}),
+                head(t!("Размеры и поведение", "Size and behavior")),
+                choice(t!("Отступ сверху", "Top gap"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (1, "0".to_string()),
+                    (2, "4".to_string()),
+                    (3, "8".to_string()),
+                    (4, "12".to_string()),
+                    (5, "16".to_string()),
+                ], opt(Opt::IslandTopGap), |v| {
+                    crate::set_opt(Opt::IslandTopGap, v);
+                    island::update();
+                }),
+                choice(t!("Положение по горизонтали", "Horizontal position"), &[
+                    (0u32, t!("Центр", "Center").to_string()),
+                    (1, t!("Слева", "Left").to_string()),
+                    (2, "33%".to_string()),
+                    (4, "67%".to_string()),
+                    (5, t!("Справа", "Right").to_string()),
+                ], opt(Opt::IslandXPos), |v| {
+                    crate::set_opt(Opt::IslandXPos, v);
+                    island::update();
+                }),
+                choice(t!("Масштаб острова", "Island scale"), &[
+                    (80u32, "80%".to_string()),
+                    (90, "90%".to_string()),
+                    (0, "100%".to_string()),
+                    (110, "110%".to_string()),
+                    (125, "125%".to_string()),
+                ], opt(Opt::IslandScale), |v| {
+                    crate::set_opt(Opt::IslandScale, v);
+                    island::update();
+                }),
+                choice(t!("Ширина в раскрытом виде", "Expanded width"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (260, "260".to_string()),
+                    (304, "304".to_string()),
+                    (360, "360".to_string()),
+                    (420, "420".to_string()),
+                ], opt(Opt::IslandExpandedW), |v| {
+                    crate::set_opt(Opt::IslandExpandedW, v);
+                    island::update();
+                }),
+                choice(t!("Высота в покое", "Collapsed height"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (20, "20".to_string()),
+                    (24, "24".to_string()),
+                    (28, "28".to_string()),
+                    (32, "32".to_string()),
+                ], opt(Opt::IslandIdleH), |v| {
+                    crate::set_opt(Opt::IslandIdleH, v);
+                    island::update();
+                }),
+                toggle(t!("Открывать при наведении", "Open on hover"), opt(Opt::IslandNoHover) == 0, || {
+                    flip(Opt::IslandNoHover);
+                    island::update();
+                }),
+                choice(t!("Время закрепления по клику", "Pin duration"), &[
+                    (5u32, "5s".to_string()),
+                    (0, "10s".to_string()),
+                    (20, "20s".to_string()),
+                    (30, "30s".to_string()),
+                    (60, "60s".to_string()),
+                ], opt(Opt::IslandPinSec), |v| crate::set_opt(Opt::IslandPinSec, v)),
+                toggle(t!("Уведомлять о смене трека", "Track-change popup"), opt(Opt::IslandNoTrackHud) == 0, || flip(Opt::IslandNoTrackHud)),
+                choice(t!("Длительность всплывающих уведомлений", "Popup duration"), &[
+                    (0u32, t!("Авто", "Auto").to_string()),
+                    (1000, "1s".to_string()),
+                    (2000, "2s".to_string()),
+                    (3500, "3.5s".to_string()),
+                    (5000, "5s".to_string()),
+                ], opt(Opt::IslandHudMs), |v| crate::set_opt(Opt::IslandHudMs, v)),
+                toggle(t!("Показывать дату", "Show date"), opt(Opt::IslandNoDate) == 0, || {
+                    flip(Opt::IslandNoDate);
+                    island::update();
+                }),
+                toggle(t!("Показывать батарею", "Show battery"), opt(Opt::IslandNoBat) == 0, || {
+                    flip(Opt::IslandNoBat);
+                    island::update();
+                }),
+                toggle(t!("Анимация переключения столов в острове", "Desktop-switch animation in island"), opt(Opt::IslandNoDeskAnim) == 0, || {
+                    flip(Opt::IslandNoDeskAnim);
+                    island::update();
+                }),
+                toggle(t!("Застывшая волна-импульс под раскрытым островом", "Frozen pulse wave around expanded island"), opt(Opt::IslandNoPushLens) == 0, || {
+                    flip(Opt::IslandNoPushLens);
+                    island::update();
+                }),
+                choice(t!("Сила импульса острова", "Island pulse strength"), &[
+                    (0u32, t!("Авто (100%)", "Auto (100%)").to_string()),
+                    (60, "60%".to_string()),
+                    (100, "100%".to_string()),
+                    (140, "140%".to_string()),
+                    (180, "180%".to_string()),
+                ], opt(Opt::IslandPushStrength), |v| {
+                    crate::set_opt(Opt::IslandPushStrength, v);
+                    island::update();
+                }),
+                Row::new(t!("Задержите указатель у верхнего края экрана, чтобы раскрыть; клик удерживает его открытым, правый клик закрывает", "Rest the pointer on the top edge of the screen to open it; a click pins it open, a right click closes it"), Kind::Note, |_| {}),
             ]
         }
-        6 => shot_rows(),
-        7 => {
+        6 => vec![
+            head(t!("Жесты четырьмя пальцами", "Four-finger gestures")),
+            choice(t!("Четыре пальца вверх", "4 fingers up"), &[
+                (0u32, t!("Обзор окон", "Task View").to_string()),
+                (1, t!("Выкл.", "Off").to_string()),
+                (2, t!("Alt+Tab", "Switch").to_string()),
+                (3, t!("Поиск", "Search").to_string()),
+                (4, t!("Свернуть всё", "Minimize").to_string()),
+            ], opt(Opt::FourFingerUp), |v| crate::set_opt(Opt::FourFingerUp, v)),
+            choice(t!("Четыре пальца вниз", "4 fingers down"), &[
+                (0u32, t!("Свернуть всё", "Minimize").to_string()),
+                (1, t!("Выкл.", "Off").to_string()),
+                (2, t!("Обзор окон", "Task View").to_string()),
+                (3, t!("Текущее окно", "Active").to_string()),
+            ], opt(Opt::FourFingerDown), |v| crate::set_opt(Opt::FourFingerDown, v)),
+            choice(t!("Четыре пальца влево / вправо", "4 fingers left / right"), &[
+                (0u32, t!("Выкл.", "Off").to_string()),
+                (1, t!("Alt+Tab", "Switch").to_string()),
+                (2, t!("Столы", "Desktops").to_string()),
+            ], opt(Opt::FourFingerSide), |v| crate::set_opt(Opt::FourFingerSide, v)),
+            head(t!("Жесты тремя пальцами и чувствительность", "Three-finger gestures and sensitivity")),
+            choice(t!("Три пальца вверх", "3 fingers up"), &[
+                (0u32, t!("Выкл.", "Off").to_string()),
+                (1, t!("Обзор окон", "Task View").to_string()),
+                (2, t!("Свернуть всё", "Minimize").to_string()),
+            ], opt(Opt::ThreeFingerUp), |v| crate::set_opt(Opt::ThreeFingerUp, v)),
+            choice(t!("Чувствительность свайпа", "Swipe sensitivity"), &[
+                (0u32, t!("Обычная", "Normal").to_string()),
+                (1, t!("Высокая", "High").to_string()),
+                (2, t!("Низкая", "Low").to_string()),
+            ], opt(Opt::GestureSens), |v| crate::set_opt(Opt::GestureSens, v)),
+            Row::new(t!("Работает напрямую через Raw Input (не требует explorer.exe). 4 пальца вверх по умолчанию открывают многозадачность, 4 вниз — сворачивают все окна.", "Reads Precision Touchpad Raw Input directly (works without explorer.exe). Defaults: 4 fingers up opens Multitasking View, 4 down minimizes all windows."), Kind::Note, |_| {}),
+        ],
+        7 => shot_rows(),
+        8 => {
             use i18n::Lang::*;
             let mut v = vec![head(t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言", es: "El idioma de todos los programas de WinRust", de: "Die Sprache aller WinRust-Programme", fr: "Langue de tous les programmes WinRust", tr: "Tüm WinRust programlarının dili", tw: "所有 WinRust 程式的語言", ko: "모든 WinRust 프로그램의 언어"))];
             v.extend([En, Ru, Ja, Pt, Zh, Cs, Es, De, Fr, Tr, ZhTw, Ko].into_iter().map(|l| {
@@ -1096,6 +1912,330 @@ unsafe fn rows(s: usize) -> Vec<Row> {
             }));
             v
         }
+        9 => vec![
+            head(t!("Где включён стиль «Граф»", "Where Graph style is enabled")),
+            choice(t!("Поиск (Win)", "Search (Win key)"), &[
+                (0u32, t!("Обычный", "Current").to_string()),
+                (1, t!("Граф", "Graph").to_string()),
+            ], opt(Opt::GraphSearch), |v| {
+                crate::set_opt(Opt::GraphSearch, v);
+                if v == 0 {
+                    crate::graph_search::close();
+                }
+            }),
+            choice(t!("Быстрые настройки (Win+A)", "Quick Settings (Win+A)"), &[
+                (0u32, t!("Обычный", "Current").to_string()),
+                (1, t!("Граф", "Graph").to_string()),
+            ], opt(Opt::GraphQuick), |v| {
+                crate::set_opt(Opt::GraphQuick, v);
+                if v == 0 {
+                    unsafe { crate::graph_quick::close() };
+                } else {
+                    crate::fly::close();
+                }
+            }),
+            choice(t!("Панель задач", "Taskbar"), &[
+                (0u32, t!("Обычная", "Current").to_string()),
+                (1, t!("Граф", "Graph").to_string()),
+            ], opt(Opt::GraphBar), |v| {
+                crate::set_opt(Opt::GraphBar, v);
+                relook(true);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::screentone::sync_bar_skirt(BAR.load(Relaxed) as HWND);
+            }),
+            choice(t!("Динамический остров", "Dynamic Island"), &[
+                (0u32, t!("Обычный", "Current").to_string()),
+                (1, t!("Граф", "Graph").to_string()),
+            ], opt(Opt::GraphIsland), |v| {
+                crate::set_opt(Opt::GraphIsland, v);
+                crate::island::update();
+                crate::island::wake();
+            }),
+            Row::new(t!("Открыть поиск-граф", "Preview Graph Search now"), Kind::Action, |_| {
+                crate::graph_search::open();
+            }),
+            Row::new(t!("Открыть быстрые настройки (граф)", "Preview Graph Quick Settings now"), Kind::Action, |_| {
+                unsafe { crate::graph_quick::toggle() };
+            }),
+
+            head(t!("Общий вид чернил и скринтона", "Shared liquid ink & halftone FX")),
+            toggle(t!("Эффект скринтона (45° точки по краю)", "Screentone FX (45° dissolving dots)"), opt(Opt::GraphNoScreentone) == 0, || {
+                flip(Opt::GraphNoScreentone);
+                relook(false);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::island::wake();
+            }),
+            choice(t!("Ширина растворения точек", "Dissolve band width"), &[
+                (1u32, t!("Узкая", "Tight").to_string()),
+                (0, t!("Обычная", "Normal").to_string()),
+                (2, t!("Широкая", "Wide").to_string()),
+                (3, t!("Максимум", "Dramatic").to_string()),
+            ], opt(Opt::GraphStBand), |v| {
+                crate::set_opt(Opt::GraphStBand, v);
+                relook(false);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::island::wake();
+            }),
+            choice(t!("Размер точек скринтона", "Screentone dot size"), &[
+                (0u32, t!("Общий", "Global").to_string()),
+                (1, t!("Мелкие", "Fine").to_string()),
+                (2, t!("Средние", "Medium").to_string()),
+                (3, t!("Крупные", "Coarse").to_string()),
+                (4, t!("Жирные", "Bold").to_string()),
+            ], opt(Opt::GraphStScale), |v| {
+                crate::set_opt(Opt::GraphStScale, v);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::island::wake();
+            }),
+            choice(t!("Цвет точек скринтона", "Screentone dot tint"), &[
+                (0u32, t!("Общий", "Global").to_string()),
+                (1, t!("Акцент", "Accent").to_string()),
+                (2, t!("Текст", "Theme ink").to_string()),
+                (3, t!("Светлый", "Light glow").to_string()),
+            ], opt(Opt::GraphStTint), |v| {
+                crate::set_opt(Opt::GraphStTint, v);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::island::wake();
+            }),
+            choice(t!("Цвет заливки", "Ink fill style"), &[
+                (0u32, t!("Тема", "Theme").to_string()),
+                (1, t!("Тёмный", "Deep dark").to_string()),
+                (2, t!("Акцент", "Accent").to_string()),
+                (3, t!("Мягкий", "Muted").to_string()),
+                (4, t!("Светлый", "Light ink").to_string()),
+            ], opt(Opt::GraphBlobColor), |v| {
+                crate::set_opt(Opt::GraphBlobColor, v);
+                relook(false);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::island::wake();
+            }),
+            choice(t!("Плотность заливки", "Fill opacity"), &[
+                (1u32, "65%".to_string()),
+                (2, "80%".to_string()),
+                (0, "92%".to_string()),
+                (3, "100%".to_string()),
+            ], opt(Opt::GraphOpacity), |v| {
+                crate::set_opt(Opt::GraphOpacity, v);
+                crate::island::wake();
+            }),
+
+            head(t!("Движение и волны", "Wave & motion")),
+            choice(t!("Органическая волна / деформация", "Wave / warp strength"), &[
+                (1u32, t!("Выкл.", "Off").to_string()),
+                (2, t!("Лёгкая", "Subtle").to_string()),
+                (0, t!("Обычная", "Normal").to_string()),
+                (3, t!("Сильная", "Strong").to_string()),
+            ], opt(Opt::GraphWarp), |v| {
+                crate::set_opt(Opt::GraphWarp, v);
+                crate::graph_edge::sync_bar_crest(BAR.load(Relaxed) as HWND);
+                crate::island::wake();
+            }),
+            choice(t!("Скорость анимации", "Animation speed"), &[
+                (1u32, t!("Быстрая", "Snappy").to_string()),
+                (0, t!("Обычная", "Normal").to_string()),
+                (2, t!("Плавная", "Fluid").to_string()),
+            ], opt(Opt::GraphSpeed), |v| crate::set_opt(Opt::GraphSpeed, v)),
+            toggle(t!("Пружинное появление", "Spring bloom / bounce animation"), opt(Opt::GraphNoBounce) == 0, || {
+                flip(Opt::GraphNoBounce);
+            }),
+            Row::new(t!("Эти параметры сразу действуют на поиск, меню быстрых настроек, панель задач и остров. Кнопки и иконки на панели и в острове не дрейфуют.", "These controls apply to Graph Search, Quick Settings, Taskbar and Dynamic Island together. Buttons and icons on the Taskbar and Island stay stationary."), Kind::Note, |_| {}),
+        ],
+        10 => vec![
+            head(t!("Поиск-граф: раскладка и узлы", "Graph Search: layout & nodes")),
+            Row::new(t!("Открыть поиск-граф сейчас", "Preview Graph Search now"), Kind::Action, |_| {
+                crate::graph_search::open();
+            }),
+            choice(t!("Направление букв", "Letter direction"), &[
+                (0u32, t!("Своё у буквы", "Fixed per letter").to_string()),
+                (1, t!("Случайное (в экран)", "Random (fit)").to_string()),
+            ], opt(Opt::GraphDirMode), |v| crate::set_opt(Opt::GraphDirMode, v)),
+            choice(t!("Длина рёбер", "Edge length"), &[
+                (1u32, t!("Короткие", "Compact").to_string()),
+                (0, t!("Обычные", "Normal").to_string()),
+                (2, t!("Широкие", "Wide").to_string()),
+                (3, t!("Очень широкие", "X-Wide").to_string()),
+            ], opt(Opt::GraphEdgeLen), |v| crate::set_opt(Opt::GraphEdgeLen, v)),
+            choice(t!("Размер блоба буквы", "Letter blob size"), &[
+                (1u32, t!("Малый", "Small").to_string()),
+                (0, t!("Обычный", "Normal").to_string()),
+                (2, t!("Крупный", "Large").to_string()),
+                (3, "XL".to_string()),
+            ], opt(Opt::GraphNodeSize), |v| crate::set_opt(Opt::GraphNodeSize, v)),
+            choice(t!("Разброс размеров узлов", "Node size variation"), &[
+                (1u32, t!("Одинаковые", "Uniform").to_string()),
+                (0, t!("Лёгкий", "Subtle").to_string()),
+                (2, t!("Выраженный", "Playful").to_string()),
+            ], opt(Opt::GraphNodeSpread), |v| crate::set_opt(Opt::GraphNodeSpread, v)),
+            choice(t!("Регистр букв", "Letter case"), &[
+                (0u32, t!("Как введено", "As typed").to_string()),
+                (1, "UPPER".to_string()),
+                (2, "lower".to_string()),
+            ], opt(Opt::GraphUppercase), |v| crate::set_opt(Opt::GraphUppercase, v)),
+            choice(t!("Шрифт букв", "Node letter font"), &[
+                (0u32, t!("Общий", "Global").to_string()),
+                (1, "VarDisp".to_string()),
+                (2, "Bahn".to_string()),
+                (3, "Cascadia".to_string()),
+                (4, "Consolas".to_string()),
+                (5, "Georgia".to_string()),
+                (6, "Treb".to_string()),
+                (7, "Calibri".to_string()),
+            ], opt(Opt::GraphFontIdx), |v| crate::set_opt(Opt::GraphFontIdx, v)),
+            choice(t!("Размер буквы в блобе", "Letter size"), &[
+                (1u32, t!("Мельче", "Small").to_string()),
+                (0, t!("Обычный", "Normal").to_string()),
+                (2, t!("Крупнее", "Large").to_string()),
+                (3, "XL".to_string()),
+            ], opt(Opt::GraphLetterSize), |v| crate::set_opt(Opt::GraphLetterSize, v)),
+            choice(t!("Подсветка активного узла", "Active tip highlight"), &[
+                (0u32, t!("Кольцо", "Accent ring").to_string()),
+                (1, t!("Ярче", "Brighter").to_string()),
+                (2, t!("Выкл.", "Off").to_string()),
+            ], opt(Opt::GraphTipHighlight), |v| crate::set_opt(Opt::GraphTipHighlight, v)),
+
+            head(t!("Стартовый блоб (до ввода)", "Start blob (before typing)")),
+            choice(t!("Размер стартового блоба", "Start blob size"), &[
+                (1u32, t!("Компактный (1.15×)", "Small").to_string()),
+                (0, t!("Обычный (1.55×)", "Normal").to_string()),
+                (2, t!("Крупный (1.9×)", "Large").to_string()),
+                (3, "XL (2.3×)".to_string()),
+            ], opt(Opt::GraphSeedSize), |v| crate::set_opt(Opt::GraphSeedSize, v)),
+            choice(t!("Иконка в центре", "Center icon style"), &[
+                (0u32, t!("Лупа", "Lens").to_string()),
+                (1, t!("Пульс", "Pulse").to_string()),
+                (2, t!("Прицел", "Reticle").to_string()),
+                (3, t!("Курсор", "Cursor").to_string()),
+                (4, t!("Нет", "None").to_string()),
+            ], opt(Opt::GraphSeedIcon), |v| crate::set_opt(Opt::GraphSeedIcon, v)),
+            choice(t!("Размер иконки", "Center icon size"), &[
+                (1u32, t!("Малая", "Small").to_string()),
+                (0, t!("Средняя", "Medium").to_string()),
+                (2, t!("Крупная", "Large").to_string()),
+                (3, "XL".to_string()),
+            ], opt(Opt::GraphSeedIconSize), |v| crate::set_opt(Opt::GraphSeedIconSize, v)),
+            toggle(t!("Пульсирующие кольца и орбитальные точки", "Pulse rings & orbiting dots"), opt(Opt::GraphSeedNoRings) == 0, || {
+                flip(Opt::GraphSeedNoRings);
+            }),
+            toggle(t!("Подпись «Начните вводить…»", "Show \"Type to search…\" caption"), opt(Opt::GraphSeedNoHint) == 0, || {
+                flip(Opt::GraphSeedNoHint);
+            }),
+
+            head(t!("Рёбра и связи", "Edges & lines")),
+            choice(t!("Стиль связи", "Connection mode"), &[
+                (0u32, t!("Мост + линия", "Both").to_string()),
+                (1, t!("Мост-блоб", "Bridge").to_string()),
+                (2, t!("Только линия", "Line only").to_string()),
+            ], opt(Opt::GraphEdgeStyle), |v| crate::set_opt(Opt::GraphEdgeStyle, v)),
+            choice(t!("Рисунок линии", "Line style"), &[
+                (0u32, t!("Сплошная", "Solid").to_string()),
+                (1, t!("Пунктир", "Dashed").to_string()),
+                (2, t!("Точки", "Dotted").to_string()),
+                (3, t!("Двойная", "Double").to_string()),
+                (4, t!("Волна", "Wave").to_string()),
+                (5, t!("Кисть", "Tapered").to_string()),
+                (6, t!("Стрелка", "Arrow").to_string()),
+                (7, t!("Бегущая", "Flow").to_string()),
+            ], opt(Opt::GraphLinePattern), |v| crate::set_opt(Opt::GraphLinePattern, v)),
+            choice(t!("Цвет линий", "Line color"), &[
+                (0u32, t!("Акцент", "Accent").to_string()),
+                (1, t!("Текст", "Text").to_string()),
+                (2, t!("Белый", "White").to_string()),
+                (3, t!("Тусклый", "Dim").to_string()),
+                (4, t!("Градиент", "Gradient").to_string()),
+                (5, t!("Радуга", "Rainbow").to_string()),
+                (6, t!("Свой", "Custom").to_string()),
+            ], opt(Opt::GraphLineColor), |v| crate::set_opt(Opt::GraphLineColor, v)),
+            Row::new(t!("Выбрать свой цвет линий…", "Pick custom line color…"), Kind::Action, |_| {
+                let raw = opt(Opt::GraphLineCustomCol);
+                let start = if raw != 0 { raw & 0x00FF_FFFF } else { pal().accent };
+                if let Some(c) = ask_color(WIN.get(), start) {
+                    crate::set_opt(Opt::GraphLineCustomCol, (c & 0x00FF_FFFF) | 0x0100_0000);
+                    crate::set_opt(Opt::GraphLineColor, 6);
+                }
+            }),
+            choice(t!("Сердцевина линии", "Line core look"), &[
+                (0u32, t!("Яркий центр", "Bright core").to_string()),
+                (1, t!("Чистый цвет", "Pure color").to_string()),
+                (2, t!("Только аура", "Aura only").to_string()),
+            ], opt(Opt::GraphLineCoreMode), |v| crate::set_opt(Opt::GraphLineCoreMode, v)),
+            choice(t!("Плотность линий", "Line opacity"), &[
+                (1u32, "35%".to_string()),
+                (2, "60%".to_string()),
+                (0, "90%".to_string()),
+                (3, "100%".to_string()),
+            ], opt(Opt::GraphLineOpacity), |v| crate::set_opt(Opt::GraphLineOpacity, v)),
+            choice(t!("Шаг штриха / волны", "Dash / dot / wave spacing"), &[
+                (1u32, t!("Мелкий", "Fine").to_string()),
+                (0, t!("Обычный", "Normal").to_string()),
+                (2, t!("Широкий", "Wide").to_string()),
+            ], opt(Opt::GraphLineDashLen), |v| crate::set_opt(Opt::GraphLineDashLen, v)),
+            choice(t!("Толщина луча", "Line thickness"), &[
+                (1u32, t!("Тонкая", "Hairline").to_string()),
+                (0, t!("Обычная", "Normal").to_string()),
+                (2, t!("Жирная", "Bold").to_string()),
+                (3, t!("Толстая", "Chunky").to_string()),
+            ], opt(Opt::GraphEdgeWidth), |v| crate::set_opt(Opt::GraphEdgeWidth, v)),
+            toggle(t!("Свечение линий", "Line glow"), opt(Opt::GraphNoGlow) == 0, || {
+                flip(Opt::GraphNoGlow);
+            }),
+            choice(t!("Радиус свечения", "Glow radius"), &[
+                (1u32, t!("Узкое", "Tight").to_string()),
+                (0, t!("Обычное", "Normal").to_string()),
+                (2, t!("Широкое", "Wide").to_string()),
+                (3, t!("Яркое", "Intense").to_string()),
+            ], opt(Opt::GraphEdgeGlowSize), |v| crate::set_opt(Opt::GraphEdgeGlowSize, v)),
+            toggle(t!("Искра на растущем крае", "Growing edge tip spark"), opt(Opt::GraphNoSpark) == 0, || {
+                flip(Opt::GraphNoSpark);
+            }),
+            toggle(t!("Линия к списку подсказок", "Connector line to suggestions card"), opt(Opt::GraphNoCardLine) == 0, || {
+                flip(Opt::GraphNoCardLine);
+            }),
+
+            head(t!("Список подсказок и фон", "Suggestions card & backdrop")),
+            choice(t!("Положение списка", "Card placement"), &[
+                (0u32, t!("Справа", "Right").to_string()),
+                (1, t!("Слева", "Left").to_string()),
+                (2, t!("Снизу", "Below").to_string()),
+                (3, t!("Сверху", "Above").to_string()),
+            ], opt(Opt::GraphCardPos), |v| crate::set_opt(Opt::GraphCardPos, v)),
+            choice(t!("Ширина списка", "Card width"), &[
+                (1u32, t!("Узкий", "Compact").to_string()),
+                (0, t!("Обычный", "Normal").to_string()),
+                (2, t!("Широкий", "Wide").to_string()),
+                (3, "XL".to_string()),
+            ], opt(Opt::GraphCardWidth), |v| crate::set_opt(Opt::GraphCardWidth, v)),
+            choice(t!("Плотность списка", "Card opacity"), &[
+                (1u32, "72%".to_string()),
+                (2, "85%".to_string()),
+                (0, "94%".to_string()),
+                (3, "100%".to_string()),
+            ], opt(Opt::GraphCardOpacity), |v| crate::set_opt(Opt::GraphCardOpacity, v)),
+            choice(t!("Рамка списка", "Card border"), &[
+                (0u32, t!("Акцент", "Accent").to_string()),
+                (1, t!("Тонкая", "Subtle").to_string()),
+                (2, t!("Нет", "None").to_string()),
+            ], opt(Opt::GraphCardBorder), |v| crate::set_opt(Opt::GraphCardBorder, v)),
+            toggle(t!("Кольца вокруг иконок приложений", "App icon rings"), opt(Opt::GraphCardNoRings) == 0, || {
+                flip(Opt::GraphCardNoRings);
+            }),
+            toggle(t!("Скринтон-кайма списка", "Card screentone rim"), opt(Opt::GraphCardNoScreentone) == 0, || {
+                flip(Opt::GraphCardNoScreentone);
+            }),
+            choice(t!("Подсказок в списке", "Max suggestions"), &[
+                (1u32, "4".to_string()),
+                (0, "6".to_string()),
+                (2, "8".to_string()),
+                (3, "12".to_string()),
+            ], opt(Opt::GraphMaxResults), |v| crate::set_opt(Opt::GraphMaxResults, v)),
+            choice(t!("Затемнение фона", "Backdrop dim"), &[
+                (1u32, t!("Нет", "Off").to_string()),
+                (0, "25%".to_string()),
+                (2, "42%".to_string()),
+                (3, "60%".to_string()),
+                (4, "78%".to_string()),
+            ], opt(Opt::GraphDim), |v| crate::set_opt(Opt::GraphDim, v)),
+            Row::new(t!("Печатайте для роста графа, ↑/↓ выбирают приложение, Enter запускает, Backspace удаляет букву, Tab принимает опечатку, Esc закрывает.", "Type to grow the graph, ↑/↓ pick an app, Enter launches, Backspace pops a letter, Tab accepts typo suggestion, Esc closes."), Kind::Note, |_| {}),
+        ],
         _ => vec![
             head(t!("По умолчанию", "Defaults", ja: "既定値", pt: "Padrões", zh: "默认值", es: "Valores predeterminados", de: "Standardwerte", fr: "Valeurs par défaut", tr: "Varsayılanlar", tw: "預設值", ko: "기본값")),
             Row {
@@ -1274,11 +2414,17 @@ unsafe fn wrapped_h(dc: HDC, s: &str, w: i32) -> i32 {
 }
 
 pub(crate) unsafe fn bar_settings() {
+    bar_settings_at(0);
+}
+
+pub(crate) unsafe fn bar_settings_at(sec: usize) {
+    let target = sec.min(sections().len().saturating_sub(1));
     let w = WIN.get();
     if !w.is_null() && IsWindow(w) != 0 {
         if IsIconic(w) != 0 {
             ShowWindow(w, SW_RESTORE);
         }
+        goto(w, target);
         SetForegroundWindow(w);
         return;
     }
@@ -1291,8 +2437,8 @@ pub(crate) unsafe fn bar_settings() {
     mi.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromWindow(BAR.load(Relaxed) as HWND, MONITOR_DEFAULTTOPRIMARY), &mut mi);
     let a = mi.rcWork;
-    let (ww, wh) = (sc(840).min(a.right - a.left), sc(600).min(a.bottom - a.top));
-    SEC.set(0); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None);
+    let (ww, wh) = (sc(880).min(a.right - a.left), sc(640).min(a.bottom - a.top));
+    SEC.set(target); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None);
     let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
     if h.is_null() {
         return;
@@ -1457,9 +2603,12 @@ unsafe fn paint(h: HWND) {
         fill(dc, RECT { left: r.left + sc(2), top: r.top + sc(2), right: r.right - sc(2), bottom: r.bottom - sc(2) }, card, rad - sc(4));
     };
     let mut hits = Vec::new();
+    let dot_c = winrust_common::screentone::theme_dot_color(p.bg, p.text, style().light());
     fill(dc, cr, p.bg, 0);
     winrust_common::style::backdrop(dc, RECT { left: sc(SIDE_W), ..cr }, SCALE.get());
+    winrust_common::screentone::paint_dc_raw(dc as _, [sc(SIDE_W), 0, cw, ch], SCALE.get(), dot_c, p.accent, winrust_common::screentone::Shape::Surface, 0.90);
     fill(dc, RECT { right: sc(SIDE_W), ..cr }, side, 0);
+    winrust_common::screentone::paint_dc_raw(dc as _, [0, 0, sc(SIDE_W), ch], SCALE.get(), dot_c, p.accent, winrust_common::screentone::Shape::Surface, 0.72);
     fill(dc, RECT { left: sc(SIDE_W), right: sc(SIDE_W) + 1, ..cr }, line, 0);
 
     // the section list
@@ -1469,6 +2618,7 @@ unsafe fn paint(h: HWND) {
         let sel = i == SEC.get();
         if sel || hov == Some(Hit::Side(i)) {
             fill(dc, r, if sel { line } else { mix(side, p.text, 0.05) }, rr(16));
+            winrust_common::screentone::paint_dc_raw(dc as _, [r.left, r.top, r.right, r.bottom], SCALE.get(), p.text, p.accent, winrust_common::screentone::Shape::RightFade, if sel { 0.72 } else { 0.36 });
         }
         if sel {
             fill(dc, RECT { left: r.left, top: r.top + sc(10), right: r.left + sc(3), bottom: r.bottom - sc(10) }, p.accent, sc(3));

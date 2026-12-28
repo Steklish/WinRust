@@ -290,13 +290,27 @@ unsafe extern "system" {
 }
 
 
-/// Тёмная/светлая рамка и заголовок окна.
+/// Тёмная/светлая рамка, скругление и заголовок окна (синхронизировано с глобальными настройками WinRust).
 pub fn set_titlebar(h: winapi::shared::windef::HWND, th: crate::ui::Theme) {
+    let read_u32 = |name: &str| -> u32 {
+        std::env::var_os("APPDATA")
+            .and_then(|a| std::fs::read_to_string(std::path::PathBuf::from(a).join(name)).ok())
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let corners: u32 = match read_u32("topbar-explorer-corners.txt") {
+        1 => 1, // square (DWMWCP_DONOTROUND)
+        _ => 2, // rounded (DWMWCP_ROUND)
+    };
+    let backdrop: u32 = if read_u32("topbar-explorer-acrylic.txt") != 0 { 3 } else { 0 };
     // Windows 10 keeps the dark/light fallback when the Windows 11 colour attributes are unsupported.
     for (attr, value) in [
         (20, th.dark as u32), // DWMWA_USE_IMMERSIVE_DARK_MODE
+        (33, corners),        // DWMWA_WINDOW_CORNER_PREFERENCE
+        (34, th.border.c()),  // DWMWA_BORDER_COLOR
         (35, th.bg.c()),      // DWMWA_CAPTION_COLOR
         (36, th.text.c()),    // DWMWA_TEXT_COLOR
+        (38, backdrop),       // DWMWA_SYSTEMBACKDROP_TYPE (Acrylic when global acrylic is on)
     ] {
         unsafe { DwmSetWindowAttribute(h, attr, std::ptr::from_ref(&value).cast(), 4) };
     }
