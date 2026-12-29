@@ -5,6 +5,20 @@ use super::*;
 
 const WM_SW_DESK_DONE: u32 = WM_APP + 64; // wp: 0=move_ok, 1=move_fail, 2=created_desk, 3=switched_desk; lp: target_idx (or hwnd low bits)
 const SW_DRAG_ANIM_TIMER: usize = 11; // smooth 80fps lerp for cursor blob, hover swell, and card nudge
+const SW_CLOSE_DRAG_PX: i32 = 96; // logical px dragged upward to close a window card
+
+/// Progress (`0.0..=1.0`) of an upward swipe-to-close drag gesture.
+pub(super) fn drag_up_close_progress(start_y: i32, cur_y: i32, threshold: i32) -> f32 {
+    if threshold <= 0 {
+        return 0.0;
+    }
+    ((start_y - cur_y) as f32 / threshold as f32).clamp(0.0, 1.0)
+}
+
+/// True when a card has been dragged upward far enough to close on release.
+pub(super) fn drag_up_close(start_y: i32, cur_y: i32, threshold: i32) -> bool {
+    threshold > 0 && start_y - cur_y >= threshold
+}
 
 #[derive(Clone, Copy)]
 struct CardDrag {
@@ -514,14 +528,23 @@ unsafe fn step_drag_anim(hwnd: HWND) {
     let (tx, ty, tb, tdx, tdy) = if let Some(d) = drag_active {
         let dh = SW_DESK_HOVER.get();
         let over_desk = dh.is_some();
-        let tcenter = SW_DESK_RECTS.with_borrow(|rs| {
-            dh.and_then(|di| rs.get(di))
-                .map(|dr| ((dr.left + dr.right) / 2, (dr.top + dr.bottom) / 2))
-        }).unwrap_or(d.cur);
-        let (ndx, ndy) = SW_CARDS.with_borrow(|(rs, _)| {
-            rs.get(d.card_idx).map_or((0, 0), |orig| thumbs::drag_card_nudge(orig, tcenter, over_desk))
-        });
-        (d.cur.0 as f32, d.cur.1 as f32, if over_desk { 1.0 } else { 0.0 }, ndx as f32, ndy as f32)
+        let up_px = d.start.1 - d.cur.1;
+        if !over_desk && up_px > sc(12) {
+            // Swipe-up-to-close: lift the card straight upward following the pointer.
+            let max_lift = sc(120) as f32;
+            let lift = -((up_px as f32 * 0.78).min(max_lift));
+            let drift_x = ((d.cur.0 - d.start.0) as f32 * 0.16).clamp(-(sc(28) as f32), sc(28) as f32);
+            (d.cur.0 as f32, d.cur.1 as f32, 0.0, drift_x, lift)
+        } else {
+            let tcenter = SW_DESK_RECTS.with_borrow(|rs| {
+                dh.and_then(|di| rs.get(di))
+                    .map(|dr| ((dr.left + dr.right) / 2, (dr.top + dr.bottom) / 2))
+            }).unwrap_or(d.cur);
+            let (ndx, ndy) = SW_CARDS.with_borrow(|(rs, _)| {
+                rs.get(d.card_idx).map_or((0, 0), |orig| thumbs::drag_card_nudge(orig, tcenter, over_desk))
+            });
+            (d.cur.0 as f32, d.cur.1 as f32, if over_desk { 1.0 } else { 0.0 }, ndx as f32, ndy as f32)
+        }
     } else {
         (a.cur_x, a.cur_y, 0.0, 0.0, 0.0)
     };
@@ -614,6 +637,9 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
                     SW_DESK_RECTS.with_borrow(|drects| {
                         let drag_anim = SW_DRAG_ANIM.get().map(|a| (a.card_idx, a.cur_x, a.cur_y, a.blob_t, a.card_dx, a.card_dy, a.show_blob));
                         let dragging = SW_DRAG.get().is_some_and(|d| d.active);
+                        let close_pull = SW_DRAG.get()
+                            .filter(|d| d.active && SW_DESK_HOVER.get().is_none())
+                            .map_or(0.0, |d| drag_up_close_progress(d.start.1, d.cur.1, sc(SW_CLOSE_DRAG_PX)));
                         thumbs::paint_switcher(
                             hwnd,
                             v,
@@ -629,6 +655,7 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
                             sw_status_text().as_deref(),
                             drag_anim,
                             dragging,
+                            close_pull,
                         );
                     });
                 });
@@ -761,6 +788,14 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
                         if SW.with_borrow(|(v, _)| v.get(d.card_idx) == Some(&d.hwnd)) {
                             alt_move_to(d.card_idx, di);
                         }
+                    } else if drag_up_close(d.start.1, y, sc(SW_CLOSE_DRAG_PX)) {
+                        KillTimer(hwnd, SW_DRAG_ANIM_TIMER);
+                        SW_DRAG_ANIM.set(None);
+                        SW_CARDS.with_borrow(|(_, ids)| thumbs::reset_thumbnail_offset(ids, d.card_idx));
+                        if SW.with_borrow(|(v, _)| v.get(d.card_idx) == Some(&d.hwnd)) {
+                            alt_close(d.card_idx);
+                        }
+                        InvalidateRect(hwnd, null(), 0);
                     } else {
                         // Ease the card & thumbnail smoothly back to its resting slot instead of snapping.
                         if let Some(mut a) = SW_DRAG_ANIM.get() {
@@ -882,6 +917,17 @@ mod tests {
         assert_eq!(sw_dim_alpha(3), 166);
         assert_eq!(sw_dim_alpha(4), 204);
         assert_eq!(sw_dim_alpha(99), 0);
+    }
+
+    #[test]
+    fn drag_up_close_triggers_above_threshold() {
+        assert!(!drag_up_close(400, 460, 96));
+        assert!(!drag_up_close(400, 320, 96));
+        assert!(drag_up_close(400, 304, 96));
+        assert!(drag_up_close(400, 220, 96));
+        assert_eq!(drag_up_close_progress(400, 450, 96), 0.0);
+        assert!((drag_up_close_progress(400, 352, 96) - 0.5).abs() < 0.01);
+        assert_eq!(drag_up_close_progress(400, 200, 96), 1.0);
     }
 
     #[test]

@@ -264,6 +264,23 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
         if CAL_MINI.get() {
             return; // the month alone, from the island's date
         }
+        if opt(Opt::CalClockOnly) != 0 {
+            fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);
+            let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
+            let time_s = format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond);
+            let mut dbuf = [0u16; 80];
+            let dn = windows_sys::Win32::Globalization::GetDateFormatW(0x0400, 2, &st, null(), dbuf.as_mut_ptr(), 80).max(1) as usize - 1;
+            let date_s = String::from_utf16_lossy(&dbuf[..dn]);
+            let f_big = CreateFontW(-sc(44), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
+            let old_f = SelectObject(dc, f_big);
+            text(dc, &time_s, r(16, CAL_H + 10, w - 16, CAL_H + 68), pal().text, DT_CENTER);
+            SelectObject(dc, old_f);
+            DeleteObject(f_big);
+            SelectObject(dc, f_small);
+            text(dc, &date_s, r(16, CAL_H + 68, w - 16, CAL_H + 96), pal().dim, DT_CENTER);
+            return;
+        }
         // reminders for the picked day
         fill(dc, r(16, CAL_H - 2, w - 16, CAL_H - 1), pal().line, 0);
         SelectObject(dc, f_semi);

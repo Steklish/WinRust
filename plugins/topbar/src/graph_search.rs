@@ -145,6 +145,7 @@ struct State {
     suggestion: Option<(String, String)>,
     sel: usize,
     hover: Option<usize>,
+    last_mouse: Option<(i32, i32)>,
     card_pos: Option<(f32, f32)>,
     card_rect: Option<RECT>,
     prev_dirty: Option<RECT>,
@@ -1949,6 +1950,7 @@ unsafe fn refresh_results(st: &mut State) {
         st.sel = 0;
     }
     st.hover = None;
+    st.last_mouse = None;
 }
 
 unsafe fn push_char(st: &mut State, ch: char) {
@@ -2270,6 +2272,16 @@ unsafe extern "system" fn wnd_proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> 
             let _ = STATE.try_with(|cell| {
                 if let Ok(mut slot) = cell.try_borrow_mut() {
                     if let Some(st) = slot.as_mut() {
+                        // Do not auto-focus/hover the row sitting under a static cursor when the list appears;
+                        // wait until the user actually moves the pointer.
+                        let Some((lx, ly)) = st.last_mouse else {
+                            st.last_mouse = Some((x, y));
+                            return;
+                        };
+                        if (x - lx).abs() + (y - ly).abs() < 2 {
+                            return;
+                        }
+                        st.last_mouse = Some((x, y));
                         let h = hit_row_at(st, x, y);
                         if h != st.hover {
                             st.hover = h;
@@ -2492,6 +2504,7 @@ pub(crate) unsafe fn open() {
         suggestion: None,
         sel: 0,
         hover: None,
+        last_mouse: None,
         card_pos: None,
         card_rect: None,
         prev_dirty: None,

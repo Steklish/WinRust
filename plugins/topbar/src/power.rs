@@ -117,6 +117,10 @@ pub(super) unsafe fn power_click(key: i32) {
 /// Right click on Restart (#270): Windows' own startup options hold Safe Mode (three kinds) and "disable driver signature
 /// enforcement" for one boot, so nothing in the boot configuration has to be changed and put back.
 pub(crate) unsafe fn restart_menu(x: i32) {
+    if opt(Opt::GraphMenus) != 0 {
+        crate::graph_menus::toggle_power();
+        return;
+    }
     let items = vec![
         fly::MItem::new(t!("Особые варианты загрузки", "Advanced startup", ja: "起動オプション", pt: "Inicialização avançada", zh: "高级启动", es: "Inicio avanzado", de: "Erweiterter Start", fr: "Démarrage avancé", tr: "Gelişmiş başlangıç", tw: "進階啟動")),
         fly::MItem::new(t!("Настройки UEFI (BIOS)", "UEFI (BIOS) settings", ja: "UEFI (BIOS) 設定", pt: "Configurações UEFI (BIOS)", zh: "UEFI (BIOS) 设置", es: "Configuración de UEFI (BIOS)", de: "UEFI-/BIOS-Einstellungen", fr: "Paramètres UEFI (BIOS)", tr: "UEFI (BIOS) ayarları", tw: "UEFI (BIOS) 設定")),

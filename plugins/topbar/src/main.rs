@@ -63,6 +63,7 @@ mod island_morph; // organic metaball detach animation: island -> Quick Settings
 mod graph_search; // optional organic node-graph Search overlay
 mod graph_quick; // optional organic Graph-style Quick Settings overlay
 mod graph_edge; // shared wavy liquid-ink & halftone edge renderer for Taskbar and Island
+mod graph_menus; // Graph-style Calendar, Projection, Clipboard, Run, Power, Audio & Notification blobs
 mod thumbs;
 mod fit;
 mod preview_material;
@@ -242,6 +243,8 @@ const WIN_V: u32 = WM_APP + 18; // posted by the keyboard hook: Win+V with no ex
 const WIN_ARROW: u32 = WM_APP + 26; // posted by the keyboard hook: Win+arrow with no explorer (wp 0 left, 1 right, 2 up, 3 down; lp 1 = Shift)
 const WIN_A: u32 = WM_APP + 55; // posted by the keyboard hook: Win+A opens WinRust Quick Settings
 const WIN_N: u32 = WM_APP + 56; // posted by the keyboard hook: Win+N opens WinRust Calendar / Notifications
+const WIN_P: u32 = WM_APP + 59; // posted by the keyboard hook: Win+P opens Graph Projection menu
+const WIN_R: u32 = WM_APP + 60; // posted by the keyboard hook: Win+R opens Graph Run menu
 const WIN_TAB: u32 = WM_APP + 57; // posted by the keyboard hook: Win+Tab opens WinRust Multitasking View
 const OPEN_BAR_SETTINGS: u32 = WM_APP + 58; // posted by `topbar --bar-settings` (e.g. from rust-settings)
 const WIN_MIN: u32 = WM_APP + 25; // posted by the keyboard hook with no explorer: wp 0 Win+M, 1 Win+Shift+M, 2 Win+Home
@@ -349,8 +352,11 @@ pub(crate) enum Opt {
     GraphQuick,
     // --- Graph-style organic liquid-ink Taskbar & Dynamic Island ---
     GraphBar, GraphIsland,
+    // --- Graph-style menus, minimal Calendar+Clock, Notifications, Multitasking & Island UX ---
+    GraphCal, CalClockOnly, GraphMenus, GraphNotif, GraphMultitask,
+    IslandNoFsHud, IslandClickSpot,
 }
-pub(crate) const OPTS: [(Opt, &str); 196] = [
+pub(crate) const OPTS: [(Opt, &str); 203] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -552,6 +558,13 @@ pub(crate) const OPTS: [(Opt, &str); 196] = [
     (Opt::GraphQuick, "topbar-graph-quick.txt"), // 0 classic Quick Settings, 1 graph-style organic Quick Settings
     (Opt::GraphBar, "topbar-graph-bar.txt"), // 0 current taskbar, 1 graph-style organic liquid-ink taskbar
     (Opt::GraphIsland, "topbar-graph-island.txt"), // 0 current island, 1 graph-style organic liquid-ink island
+    (Opt::GraphCal, "topbar-graph-cal.txt"), // 0 classic calendar, 1 centered graph-style calendar blob
+    (Opt::CalClockOnly, "topbar-cal-clock-only.txt"), // 0 full calendar+notes+rem, 1 calendar + big clock only
+    (Opt::GraphMenus, "topbar-graph-menus.txt"), // 0 classic menus, 1 centered graph blobs (Projection/Clip/Run/Power/Audio)
+    (Opt::GraphNotif, "topbar-graph-notif.txt"), // 0 classic toast/tip, 1 graph screentone notification blob
+    (Opt::GraphMultitask, "topbar-graph-multitask.txt"), // 0 classic switcher, 1 blob outline + push-away drag
+    (Opt::IslandNoFsHud, "topbar-island-no-fs-hud.txt"), // 0 pop up over fullscreen for HUD/changes, 1 stay hidden
+    (Opt::IslandClickSpot, "topbar-island-click-spot.txt"), // 0 same spot as Win+A, 1 detach below island
 ];
 
 thread_local! {
@@ -1285,6 +1298,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WIN_START => fly::toggle_start(),
         WIN_A => fly::toggle_quick(),
         WIN_N => fly::toggle(fly::Kind::Cal),
+        WIN_P => graph_menus::toggle_projection(),
+        WIN_R => graph_menus::toggle_run(),
         WIN_TAB => toggle_task_view(),
         OPEN_BAR_SETTINGS => bar_settings_at(wp),
         ALT_TAB => alt_tab(wp == 1),
@@ -1314,10 +1329,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let fresh: Vec<notif::Note> = notif::FRESH.lock().unwrap().drain(..).collect();
             if let Some(n) = fresh.last() {
                 island::note(&n.app, &n.text);
+                if opt(Opt::GraphNotif) != 0 {
+                    graph_menus::show_notif(&n.app, &n.text);
+                }
             }
-            let text = fresh.iter().map(|n| format!("{}\n{}", n.app, n.text)).collect::<Vec<_>>().join("\n\n");
-            if !text.is_empty() && !fly::any_open() && show_tip(text, tip_cx(&bar_layout(hwnd), CLOCK), false) {
-                SetTimer(hwnd, 6, 6000, None);
+            if opt(Opt::GraphNotif) == 0 {
+                let text = fresh.iter().map(|n| format!("{}\n{}", n.app, n.text)).collect::<Vec<_>>().join("\n\n");
+                if !text.is_empty() && !fly::any_open() && show_tip(text, tip_cx(&bar_layout(hwnd), CLOCK), false) {
+                    SetTimer(hwnd, 6, 6000, None);
+                }
             }
         }
         SNIP if wp == 1 && !prtsc_region() => screenshot_notice(hwnd, false),

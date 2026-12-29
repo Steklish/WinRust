@@ -1023,6 +1023,14 @@ pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
         InvalidateRect(tw, null(), 0);
         return true;
     }
+    if opt(Opt::GraphNotif) != 0 {
+        liquid::forget(tw);
+        TIP_VOL_OSD.set(false);
+        shot::forget_notice();
+        thumb_drop();
+        crate::graph_menus::show_notif("", &s);
+        return true;
+    }
     liquid::forget(tw);
     TIP_VOL_OSD.set(false);
     shot::forget_notice(); // whatever is said now takes a screenshot's notice's place

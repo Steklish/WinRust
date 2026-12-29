@@ -328,6 +328,10 @@ pub(super) fn output_items(devices: &[winrust_common::audio::Dev]) -> Vec<MItem>
 
 /// The sound outputs to pick from. `back`: opened from the quick settings, which return once a device is picked.
 pub(crate) unsafe fn output_menu(back: bool) {
+    if opt(Opt::GraphMenus) != 0 {
+        crate::graph_menus::open_outputs();
+        return;
+    }
     use winrust_common::audio;
     let devices = audio::devices(false);
     if devices.is_empty() {

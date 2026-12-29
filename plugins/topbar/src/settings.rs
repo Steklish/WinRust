@@ -1765,6 +1765,17 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                     flip(Opt::IslandFullscreen);
                     island::update();
                 }),
+                toggle(t!("Появляться над полноэкранными окнами при изменениях (громкость, яркость, Caps Lock, трек, стол)", "Pop up over full-screen apps on changes (volume, brightness, Caps Lock, track, desktop)"), crate::opt(Opt::IslandNoFsHud) == 0, || {
+                    flip(Opt::IslandNoFsHud);
+                    island::update();
+                    island::wake();
+                }),
+                choice(t!("При клике по острову открывать быстрые настройки", "On click, open Quick Settings"), &[
+                    (0u32, t!("Там же, где Win+A", "Same spot as Win+A").to_string()),
+                    (1, t!("Развернуть под островом", "Detach below island").to_string()),
+                ], opt(Opt::IslandClickSpot), |v| {
+                    crate::set_opt(Opt::IslandClickSpot, v);
+                }),
                 head(t!("Внешний вид и Acrylic", "Appearance and Acrylic")),
                 Row::new(t!("Acrylic, прозрачность, рамка, плоский вид и углы задаются глобально в «Тема и цвета»", "Acrylic, opacity, border, flat mode and corners are set globally in Theme and colors"), Kind::Note, |_| {}),
                 head(t!("Размеры и поведение", "Size and behavior")),
@@ -1951,11 +1962,52 @@ unsafe fn rows(s: usize) -> Vec<Row> {
                 crate::island::update();
                 crate::island::wake();
             }),
+            choice(t!("Календарь и часы (Win+N)", "Calendar & clock (Win+N)"), &[
+                (0u32, t!("Обычный", "Current").to_string()),
+                (1, t!("Граф (по центру)", "Graph (centered)").to_string()),
+            ], opt(Opt::GraphCal), |v| {
+                crate::set_opt(Opt::GraphCal, v);
+                if v == 0 {
+                    unsafe { crate::graph_menus::close() };
+                } else {
+                    crate::fly::close();
+                }
+            }),
+            toggle(t!("В календаре только календарь и крупные часы (без напоминаний и уведомлений)", "Calendar shows only month & big clock (no reminders/notifications)"), opt(Opt::CalClockOnly) != 0, || {
+                flip(Opt::CalClockOnly);
+            }),
+            choice(t!("Другие меню (Win+P, Win+V, Win+R, питание, вывод звука)", "Other menus (Projection, Clipboard, Run, Power, Audio)"), &[
+                (0u32, t!("Обычные", "Current").to_string()),
+                (1, t!("Граф (по центру)", "Graph (centered)").to_string()),
+            ], opt(Opt::GraphMenus), |v| {
+                crate::set_opt(Opt::GraphMenus, v);
+                if v == 0 {
+                    unsafe { crate::graph_menus::close() };
+                }
+            }),
+            choice(t!("Уведомления Windows (тосты)", "Windows notifications (toasts)"), &[
+                (0u32, t!("Обычные", "Current").to_string()),
+                (1, t!("Граф-скринтон", "Graph screentone").to_string()),
+            ], opt(Opt::GraphNotif), |v| {
+                crate::set_opt(Opt::GraphNotif, v);
+            }),
+            choice(t!("Многозадачность (контур-блоб и отталкивание при перетаскивании)", "Multitasking view (blob outline + push-away drag)"), &[
+                (0u32, t!("Обычная", "Current").to_string()),
+                (1, t!("Граф-блоб", "Graph blob").to_string()),
+            ], opt(Opt::GraphMultitask), |v| {
+                crate::set_opt(Opt::GraphMultitask, v);
+            }),
             Row::new(t!("Открыть поиск-граф", "Preview Graph Search now"), Kind::Action, |_| {
                 crate::graph_search::open();
             }),
             Row::new(t!("Открыть быстрые настройки (граф)", "Preview Graph Quick Settings now"), Kind::Action, |_| {
                 unsafe { crate::graph_quick::toggle() };
+            }),
+            Row::new(t!("Открыть календарь (граф)", "Preview Graph Calendar now"), Kind::Action, |_| {
+                unsafe { crate::graph_menus::toggle_cal() };
+            }),
+            Row::new(t!("Показать тестовое уведомление (граф)", "Preview Graph Notification now"), Kind::Action, |_| {
+                unsafe { crate::graph_menus::show_notif("WinRust", t!("Пример уведомления в стиле скринтон-графа", "Sample notification in Graph screentone style")) };
             }),
 
             head(t!("Общий вид чернил и скринтона", "Shared liquid ink & halftone FX")),

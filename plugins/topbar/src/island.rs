@@ -901,8 +901,11 @@ unsafe fn step(fs: bool) -> bool {
         }
         let timer = s.timer_end != 0;
         let has_desk = s.desk_flash.is_some();
+        let has_hud = s.hud.is_some();
+        let allow_fs_hud = crate::opt(Opt::IslandNoFsHud) == 0 && (has_hud || has_desk);
+        let hide_fs = fs && !allow_fs_hud;
         let desk_animating = s.desk_flash.as_ref().is_some_and(|df| t.saturating_sub(df.started) < DESK_ANIM_MS);
-        let size = target(s.hover || s.pinned, s.hud.is_some(), rest_mode(), timer || has_desk, cov, stats());
+        let size = target(s.hover || s.pinned, has_hud, rest_mode(), timer || has_desk, cov, stats());
         let wide = playing && !timer && !has_desk;
         let (mut tw, mut th) = dims(size, wide, m.is_some());
         if has_desk && size == Size::Compact {
@@ -919,15 +922,15 @@ unsafe fn step(fs: bool) -> bool {
         (s.w, s.vw) = spring(s.w, s.vw, tw, dt);
         (s.h, s.vh) = spring(s.h, s.vh, th, dt);
         let ta = match size {
-            _ if !on() || fs => 0.0,
+            _ if !on() || hide_fs => 0.0,
             Size::Hidden => 0.0,
             Size::Nub => NUB_ALPHA,
             _ => 1.0,
         };
-        if fs {
-            s.alpha = 0.0; // hide immediately over fullscreen apps/videos/games
+        if hide_fs {
+            s.alpha = 0.0; // hide immediately over fullscreen apps/videos/games when no HUD/flash is active
         } else {
-            s.alpha += (ta - s.alpha) * 0.3;
+            s.alpha += (ta - s.alpha) * if allow_fs_hud { 0.42 } else { 0.3 };
             if (s.alpha - ta).abs() < 0.01 {
                 s.alpha = ta;
             }
@@ -970,6 +973,10 @@ unsafe fn step(fs: bool) -> bool {
     }
     if draw {
         render(hwnd, m.as_ref(), moving);
+    }
+    if fs && alpha > 0.0 {
+        // Ensure fullscreen HUD stays above borderless-fullscreen apps/games.
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
     moving
 }
@@ -1996,8 +2003,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             GetCursorPos(&mut pt);
             let (changed, waiting, open) = ST.with_borrow_mut(|s| {
                 if fs {
-                    // a game or a video has the screen: shut, and not open again when it ends
-                    (s.hover, s.pinned, s.hud) = (false, false, None);
+                    // A game or video has the screen: close interactive hover/pin, and only wipe transient HUD
+                    // when the user explicitly disabled fullscreen HUD popups.
+                    (s.hover, s.pinned) = (false, false);
+                    if crate::opt(Opt::IslandNoFsHud) != 0 {
+                        s.hud = None;
+                    }
                 }
                 match over {
                     Some(_) => {
@@ -2173,32 +2184,43 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     crate::fly::toggle_month((r.left + r.right) / 2, top_y() + sc(month_gap()));
                 }
                 None => {
-                    let (lw, lh) = ST.with_borrow(|s| (s.w, s.h));
-                    let (w, hh) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
-                    let ear = organic_ear(w, hh, lh);
-                    let (pad_x, pad_top_skirt, pad_bot) = dissolve_pad(lh);
-                    let mut r: RECT = zeroed();
-                    GetWindowRect(h, &mut r);
-                    let ix = r.left + ear + pad_x;
-                    let iy = r.top + pad_top_skirt;
-                    let iw = (r.right - r.left - 2 * (ear + pad_x)).max(24);
-                    let ih = (r.bottom - r.top - pad_top_skirt - pad_bot).max(16);
-                    let rad_d = island_radius_px(ih);
-                    let p = pal();
-                    let (bg, line, white, accent) = if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), p.accent) } else { (p.bg, p.line, p.text, p.accent) };
-                    let (border_c, border_px) = match crate::opt(Opt::IslandBorder) {
-                        1 => (bg, 0.0),
-                        2 => (accent, sc(1).max(1) as f32),
-                        3 => (mix(bg, white, 0.14), sc(1).max(1) as f32),
-                        _ => (line, sc(1).max(1) as f32),
-                    };
-                    ST.with_borrow_mut(|s| {
-                        (s.hover, s.pinned, s.block, s.alpha, s.shown) = (false, false, true, 0.0, false);
-                        s.hud = None;
-                    });
-                    set_through(h, true);
-                    ShowWindow(h, SW_HIDE);
-                    crate::island_morph::start(ix, iy, iw, ih, rad_d, bg, border_c, border_px, speed());
+                    if crate::opt(Opt::IslandClickSpot) == 0 {
+                        // Open Quick Settings in the exact same spot as pressing Win+A!
+                        ST.with_borrow_mut(|s| {
+                            (s.hover, s.pinned, s.block, s.alpha, s.shown) = (false, false, true, 0.0, false);
+                            s.hud = None;
+                        });
+                        set_through(h, true);
+                        ShowWindow(h, SW_HIDE);
+                        crate::fly::toggle_quick();
+                    } else {
+                        let (lw, lh) = ST.with_borrow(|s| (s.w, s.h));
+                        let (w, hh) = (sc(lw.round() as i32).max(2), sc(lh.round() as i32).max(2));
+                        let ear = organic_ear(w, hh, lh);
+                        let (pad_x, pad_top_skirt, pad_bot) = dissolve_pad(lh);
+                        let mut r: RECT = zeroed();
+                        GetWindowRect(h, &mut r);
+                        let ix = r.left + ear + pad_x;
+                        let iy = r.top + pad_top_skirt;
+                        let iw = (r.right - r.left - 2 * (ear + pad_x)).max(24);
+                        let ih = (r.bottom - r.top - pad_top_skirt - pad_bot).max(16);
+                        let rad_d = island_radius_px(ih);
+                        let p = pal();
+                        let (bg, line, white, accent) = if crate::mac() { (rgb(6, 6, 8), rgb(46, 46, 50), rgb(255, 255, 255), p.accent) } else { (p.bg, p.line, p.text, p.accent) };
+                        let (border_c, border_px) = match crate::opt(Opt::IslandBorder) {
+                            1 => (bg, 0.0),
+                            2 => (accent, sc(1).max(1) as f32),
+                            3 => (mix(bg, white, 0.14), sc(1).max(1) as f32),
+                            _ => (line, sc(1).max(1) as f32),
+                        };
+                        ST.with_borrow_mut(|s| {
+                            (s.hover, s.pinned, s.block, s.alpha, s.shown) = (false, false, true, 0.0, false);
+                            s.hud = None;
+                        });
+                        set_through(h, true);
+                        ShowWindow(h, SW_HIDE);
+                        crate::island_morph::start(ix, iy, iw, ih, rad_d, bg, border_c, border_px, speed());
+                    }
                 }
             }
             ST.with_borrow_mut(|s| (s.dirty, s.moved) = (true, now())); // a click is the pointer at work, like a move

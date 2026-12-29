@@ -152,6 +152,10 @@ pub(crate) fn run_dialog() {
 /// Win+R and the Start menu's "Run": rs-launcher's own Run mode when it runs (history, folder completion, the WinRust
 /// look), else the Windows box.
 pub(crate) unsafe fn run_box() {
+    if opt(Opt::GraphMenus) != 0 {
+        PostMessageW(BAR.load(Relaxed) as HWND, WIN_R, 0, 0);
+        return;
+    }
     let mut h: HWND = null_mut();
     EnumWindows(Some(find_launcher), &mut h as *mut _ as LPARAM);
     if h.is_null() {
@@ -328,6 +332,14 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                     eat_win();
                     PostMessageW(BAR.load(Relaxed) as HWND, WIN_N, 0, 0);
+                }
+                return 1;
+            }
+            // Win+P: open WinRust's centered Graph Projection menu when GraphMenus is enabled
+            if k.vkCode == b'P' as u32 && opt(Opt::GraphMenus) != 0 && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+                    eat_win();
+                    PostMessageW(BAR.load(Relaxed) as HWND, WIN_P, 0, 0);
                 }
                 return 1;
             }

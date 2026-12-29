@@ -232,6 +232,8 @@ pub(crate) struct DeskBar<'a> {
     pub(crate) drag_anim: Option<(usize, f32, f32, f32, f32, f32, bool)>,
     /// True while the user is actively holding a dragged card (even if released card is easing home).
     pub(crate) dragging: bool,
+    /// Upward drag-to-close progress (`0.0..=1.0`, armed at `1.0`).
+    pub(crate) close_pull: f32,
 }
 
 /// Paints the WinRust Multitasking View (`SWWND`), applying `SwBackdrop`, `SwOpacity`, cached Acrylic/Blur pixels,
@@ -252,8 +254,9 @@ pub(crate) unsafe fn paint_switcher(
     status: Option<&str>,
     drag_anim: Option<(usize, f32, f32, f32, f32, f32, bool)>,
     dragging: bool,
+    close_pull: f32,
 ) {
-    let db = DeskBar { desks, rects: desk_rects, new_rect: new_desk_rect, hover: desk_hover, new_hover: new_desk_hover, status, drag_anim, dragging };
+    let db = DeskBar { desks, rects: desk_rects, new_rect: new_desk_rect, hover: desk_hover, new_hover: new_desk_hover, status, drag_anim, dragging, close_pull };
     paint_cards(host, wins, rects, ids, sel, hover, &[], None, Some(&db));
 }
 
@@ -379,8 +382,10 @@ fn sd_round_box(px: f32, py: f32, hx: f32, hy: f32, rad: f32) -> f32 {
     (ex * ex + ey * ey).sqrt() + qx.max(qy).min(0.0) - rad
 }
 
-/// Computes how far the dragged window card nudges toward the target desktop zone (or cursor).
-pub(crate) fn drag_card_nudge(card: &RECT, target_center: (i32, i32), over_desk: bool) -> (i32, i32) {
+/// Computes how far the dragged window card nudges relative to the target desktop zone (or cursor).
+/// When `GraphMultitask` is enabled, gently pushes the origin card away from the drag vector instead
+/// of pulling it forward, matching the repulsive push-away blob animation.
+pub(crate) fn drag_card_nudge_mode(card: &RECT, target_center: (i32, i32), over_desk: bool, push_away: bool) -> (i32, i32) {
     let cx = (card.left + card.right) as f32 * 0.5;
     let cy = (card.top + card.bottom) as f32 * 0.5;
     let dx = target_center.0 as f32 - cx;
@@ -391,7 +396,12 @@ pub(crate) fn drag_card_nudge(card: &RECT, target_center: (i32, i32), over_desk:
     }
     let max_pull = if over_desk { sc(38) as f32 } else { sc(24) as f32 };
     let mag = (dist * if over_desk { 0.14 } else { 0.09 }).min(max_pull);
-    ((dx / dist * mag).round() as i32, (dy / dist * mag).round() as i32)
+    let sign = if push_away { -0.85 } else { 1.0 };
+    ((dx / dist * mag * sign).round() as i32, (dy / dist * mag * sign).round() as i32)
+}
+
+pub(crate) fn drag_card_nudge(card: &RECT, target_center: (i32, i32), over_desk: bool) -> (i32, i32) {
+    drag_card_nudge_mode(card, target_center, over_desk, opt(Opt::GraphMultitask) != 0)
 }
 
 #[inline]
@@ -436,6 +446,353 @@ fn metaball_field_fast(
     };
 
     t1 * t1 + t2 * t2 + gb
+}
+
+/// Repulsive push-away potential field for `Opt::GraphMultitask`:
+/// the initial window blob is shifted away from the dragged cursor blob and smoothly carved/indented
+/// on the side facing the cursor, returning `(origin_phi, cursor_phi)` so the origin blob visibly
+/// recoils and parts as you drag the window toward another desktop.
+#[inline]
+pub(crate) fn metaball_push_field_fast(
+    x: f32,
+    y: f32,
+    orig_c: (f32, f32),
+    orig_half: (f32, f32),
+    cursor_c: (f32, f32),
+    cursor_half: (f32, f32),
+    inv_falloff: f32,
+    push_shift: f32,
+    repel_strength: f32,
+    rad: f32,
+    time_s: f32,
+) -> (f32, f32) {
+    let wx = x
+        + (y * 0.032 + x * 0.011 + time_s * 1.45).sin() * 8.0
+        + (y * 0.017 - time_s * 0.95).cos() * 3.0;
+    let wy = y
+        + (x * 0.029 - y * 0.012 - time_s * 1.20).cos() * 8.0
+        + (x * 0.015 + time_s * 0.85).sin() * 3.0;
+
+    let pdx = orig_c.0 - cursor_c.0;
+    let pdy = orig_c.1 - cursor_c.1;
+    let plen = (pdx * pdx + pdy * pdy).sqrt().max(1.0);
+    let shifted_c = (
+        orig_c.0 + (pdx / plen) * push_shift,
+        orig_c.1 + (pdy / plen) * push_shift,
+    );
+
+    let d_orig = sd_round_box(wx - shifted_c.0, wy - shifted_c.1, orig_half.0, orig_half.1, rad);
+    let d_cur = sd_round_box(wx - cursor_c.0, wy - cursor_c.1, cursor_half.0, cursor_half.1, rad);
+
+    let t_orig = (1.0 - (d_orig * inv_falloff).max(0.0)).clamp(0.0, 1.0);
+    let t_cur = (1.0 - (d_cur * inv_falloff).max(0.0)).clamp(0.0, 1.0);
+
+    // Push away / indent the origin blob wherever the cursor blob approaches it.
+    let origin_phi = (t_orig * t_orig - repel_strength * t_cur * t_cur).max(0.0);
+    let cursor_phi = t_cur * t_cur;
+    (origin_phi, cursor_phi)
+}
+
+#[cfg(test)]
+pub(crate) fn metaball_push_field(
+    x: f32,
+    y: f32,
+    orig_c: (f32, f32),
+    orig_half: (f32, f32),
+    cursor_c: (f32, f32),
+    cursor_half: (f32, f32),
+    falloff: f32,
+    rad: f32,
+) -> (f32, f32) {
+    metaball_push_field_fast(
+        x, y, orig_c, orig_half, cursor_c, cursor_half,
+        1.0 / falloff, 14.0, 0.78, rad, 0.0,
+    )
+}
+
+/// Draws an organic liquid-ink blob outline with dissolving 45° Ben-Day halftone dots around the
+/// multitasking plate into the transparent `SW_BLEED` apron (zero hard-edge clipping).
+unsafe fn draw_switcher_blob_outline(
+    frame: &mut preview_material::Frame,
+    client_w: i32,
+    client_h: i32,
+    plate: RECT,
+    bg_col: u32,
+    text_col: u32,
+    accent_col: u32,
+    light: bool,
+) {
+    let dpr = sc(100) as f32 / 100.0;
+    let cx = (plate.left + plate.right) as f32 * 0.5;
+    let cy = (plate.top + plate.bottom) as f32 * 0.5;
+    let hx = (plate.right - plate.left) as f32 * 0.5;
+    let hy = (plate.bottom - plate.top) as f32 * 0.5;
+    let rad = (sc(20) as f32).min(hx).min(hy);
+    let band = (sc(40) as f32).max(16.0);
+    let st_cfg = winrust_common::screentone::config();
+    let use_st = st_cfg.is_some() && opt(Opt::GraphNoScreentone) == 0;
+    let cell = st_cfg.map_or(7.0 * dpr, |c| (c.cell_px * dpr).clamp(3.0, 24.0));
+    let inv_cell = 1.0 / cell;
+    let cos45 = 0.707_106_77_f32;
+    let dc = cos45 * inv_cell;
+    let dot_edge = (0.78 * inv_cell).clamp(0.045, 0.16);
+    let dot_col = winrust_common::screentone::theme_dot_color(bg_col, text_col, light);
+    let (ar, ag, ab) = ((accent_col & 255) as f32, ((accent_col >> 8) & 255) as f32, ((accent_col >> 16) & 255) as f32);
+    let (dr, dg, db) = ((dot_col & 255) as f32, ((dot_col >> 8) & 255) as f32, ((dot_col >> 16) & 255) as f32);
+    let (br, bgc, bb) = ((bg_col & 255) as f32, ((bg_col >> 8) & 255) as f32, ((bg_col >> 16) & 255) as f32);
+    let use_acc = st_cfg.is_none_or(|c| c.tint != 0);
+    let (dot_r, dot_g, dot_b) = if use_acc { (ar, ag, ab) } else { (dr, dg, db) };
+
+    let (color, mut mask) = frame.raw_bits_mut();
+    let stride = client_w as usize * 4;
+    let max_out = band * 1.15;
+    let warp_amp = 10.5 * dpr * crate::graph_search::warp_amp();
+
+    for y in 0..client_h {
+        let fy = y as f32 + 0.5;
+        let row = y as usize * stride;
+        let mut rx = -fy * cos45 * inv_cell;
+        let mut ry = fy * cos45 * inv_cell;
+        let sy_w = (fy * 0.011).sin() * warp_amp;
+        let cy_w = (fy * 0.017 + 1.4).cos() * (warp_amp * 0.42);
+        for x in 0..client_w {
+            let fx = x as f32 + 0.5;
+            let crx = rx;
+            let cry = ry;
+            rx += dc;
+            ry += dc;
+            // Quick interior skip: only paint the organic rim and outer halftone apron.
+            let inside_x = fx > plate.left as f32 + 8.0 && fx < plate.right as f32 - 8.0;
+            let inside_y = fy > plate.top as f32 + 8.0 && fy < plate.bottom as f32 - 8.0;
+            if inside_x && inside_y {
+                continue;
+            }
+            let wx = fx - cx + sy_w + (fx * 0.0085).cos() * (warp_amp * 0.35);
+            let wy = fy - cy + cy_w + (fx * 0.012 + 0.7).sin() * (warp_amp * 0.75);
+            let d = sd_round_box(wx, wy, hx + 6.0 * dpr, hy + 6.0 * dpr, rad);
+            if d > max_out || d < -10.0 * dpr {
+                continue;
+            }
+            let (sr, sg, sb, sa) = if d <= 0.0 {
+                let rim = smoothstep_f(-8.0 * dpr, 0.0, d);
+                (
+                    br * (1.0 - rim * 0.38) + ar * (rim * 0.38),
+                    bgc * (1.0 - rim * 0.38) + ag * (rim * 0.38),
+                    bb * (1.0 - rim * 0.38) + ab * (rim * 0.38),
+                    0.92,
+                )
+            } else if d <= 5.0 * dpr {
+                (
+                    br * 0.45 + ar * 0.55,
+                    bgc * 0.45 + ag * 0.55,
+                    bb * 0.45 + ab * 0.55,
+                    smoothstep_f(5.0 * dpr, 0.5 * dpr, d) * 0.90,
+                )
+            } else if use_st {
+                let t = (1.0 - (d - 4.0 * dpr) / band).clamp(0.0, 1.0);
+                if t <= 0.02 {
+                    continue;
+                }
+                let r_dot = 0.68 * t.sqrt();
+                let max_d = r_dot + dot_edge;
+                let lx = crx - crx.floor() - 0.5;
+                let ly = cry - cry.floor() - 0.5;
+                let d2 = lx * lx + ly * ly;
+                if d2 >= max_d * max_d {
+                    continue;
+                }
+                let cov = smoothstep_f(max_d, r_dot - dot_edge, d2.sqrt());
+                if cov <= 0.01 {
+                    continue;
+                }
+                (dot_r, dot_g, dot_b, cov * 0.85 * t)
+            } else {
+                continue;
+            };
+            let off = row + x as usize * 4;
+            if let Some(m) = mask.as_deref_mut() {
+                let dst_a = m[off] as f32 * (1.0 / 255.0);
+                let out_a = sa + dst_a * (1.0 - sa);
+                if out_a <= 0.004 {
+                    continue;
+                }
+                if dst_a <= 0.004 {
+                    color[off] = sb.round().clamp(0.0, 255.0) as u8;
+                    color[off + 1] = sg.round().clamp(0.0, 255.0) as u8;
+                    color[off + 2] = sr.round().clamp(0.0, 255.0) as u8;
+                } else {
+                    let inv = 1.0 / out_a;
+                    let kd = dst_a * (1.0 - sa) * inv;
+                    let ks = sa * inv;
+                    color[off] = (color[off] as f32 * kd + sb * ks).round().clamp(0.0, 255.0) as u8;
+                    color[off + 1] = (color[off + 1] as f32 * kd + sg * ks).round().clamp(0.0, 255.0) as u8;
+                    color[off + 2] = (color[off + 2] as f32 * kd + sr * ks).round().clamp(0.0, 255.0) as u8;
+                }
+                m[off] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Push-away drag renderer for `Opt::GraphMultitask`: draws the origin window blob being shoved
+/// away / indented by the cursor blob, with dissolving 45° Ben-Day dots around both contours.
+unsafe fn draw_metaball_push_away(
+    frame: &mut preview_material::Frame,
+    client_w: i32,
+    client_h: i32,
+    orig_r: RECT,
+    cursor_r: RECT,
+    falloff: f32,
+    bg_col: u32,
+    text_col: u32,
+    accent_col: u32,
+    light: bool,
+) {
+    let pad = (falloff * 1.25).ceil() as i32;
+    let left = orig_r.left.min(cursor_r.left).saturating_sub(pad).max(0);
+    let top = orig_r.top.min(cursor_r.top).saturating_sub(pad).max(0);
+    let right = (orig_r.right.max(cursor_r.right) + pad).min(client_w);
+    let bottom = (orig_r.bottom.max(cursor_r.bottom) + pad).min(client_h);
+    let (bw, bh) = (right - left, bottom - top);
+    if bw <= 2 || bh <= 2 {
+        return;
+    }
+
+    let orig_c = ((orig_r.left + orig_r.right) as f32 * 0.5, (orig_r.top + orig_r.bottom) as f32 * 0.5);
+    let orig_half = ((orig_r.right - orig_r.left) as f32 * 0.5 + sc(6) as f32, (orig_r.bottom - orig_r.top) as f32 * 0.5 + sc(6) as f32);
+    let cursor_c = ((cursor_r.left + cursor_r.right) as f32 * 0.5, (cursor_r.top + cursor_r.bottom) as f32 * 0.5);
+    let cursor_half = ((cursor_r.right - cursor_r.left) as f32 * 0.5 + sc(4) as f32, (cursor_r.bottom - cursor_r.top) as f32 * 0.5 + sc(4) as f32);
+    let rad = sc(16) as f32;
+    let inv_falloff = 1.0 / falloff;
+    let dist = ((orig_c.0 - cursor_c.0).powi(2) + (orig_c.1 - cursor_c.1).powi(2)).sqrt();
+    let prox = (1.0 - dist / (falloff * 5.2)).clamp(0.0, 1.0);
+    let push_shift = sc(18) as f32 * (0.35 + 0.65 * prox);
+    let repel = 0.62 + 0.34 * prox;
+
+    static PUSH_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let time_s = PUSH_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
+    const STEP: usize = 4;
+    let gw = (bw as usize + STEP - 1) / STEP + 1;
+    let gh = (bh as usize + STEP - 1) / STEP + 1;
+
+    let dpr = sc(100) as f32 / 100.0;
+    let st_cfg = winrust_common::screentone::config();
+    let use_st = st_cfg.is_some() && opt(Opt::GraphNoScreentone) == 0;
+    let cell = st_cfg.map_or(6.0 * dpr, |c| (c.cell_px * dpr).clamp(3.0, 24.0));
+    let inv_cell = 1.0 / cell;
+    let cos45 = 0.707_106_77_f32;
+    let dc = cos45 * inv_cell;
+    let dot_edge = (0.78 * inv_cell).clamp(0.045, 0.16);
+    let dot_col = winrust_common::screentone::theme_dot_color(bg_col, text_col, light);
+    let (ar, ag, ab) = ((accent_col & 255) as f32, ((accent_col >> 8) & 255) as f32, ((accent_col >> 16) & 255) as f32);
+    let (dr, dg, db) = ((dot_col & 255) as f32, ((dot_col >> 8) & 255) as f32, ((dot_col >> 16) & 255) as f32);
+    let (br, bgc, bb) = ((bg_col & 255) as f32, ((bg_col >> 8) & 255) as f32, ((bg_col >> 16) & 255) as f32);
+    let (dot_r, dot_g, dot_b) = if st_cfg.is_none_or(|c| c.tint != 0) { (ar, ag, ab) } else { (dr, dg, db) };
+
+    let mut og = vec![0.0f32; gw * gh];
+    let mut cg = vec![0.0f32; gw * gh];
+    for gy in 0..gh {
+        let fy = (top + (gy * STEP) as i32) as f32;
+        let row = gy * gw;
+        for gx in 0..gw {
+            let fx = (left + (gx * STEP) as i32) as f32;
+            let (po, pc) = metaball_push_field_fast(
+                fx, fy, orig_c, orig_half, cursor_c, cursor_half,
+                inv_falloff, push_shift, repel, rad, time_s,
+            );
+            og[row + gx] = po;
+            cg[row + gx] = pc;
+        }
+    }
+
+    let thresh_outer = if use_st { 0.24_f32 } else { 0.45_f32 };
+    let thresh_core = 0.58_f32;
+    let inv_band = 1.0 / (thresh_core - thresh_outer);
+    let inv_step = 1.0 / STEP as f32;
+    let (color, mut mask) = frame.raw_bits_mut();
+    let stride = client_w as usize * 4;
+
+    for ly in 0..bh as usize {
+        let gy = ly / STEP;
+        let ty = (ly - gy * STEP) as f32 * inv_step;
+        let grow0 = gy * gw;
+        let grow1 = grow0 + gw;
+        let fy = (top + ly as i32) as f32;
+        let mut rx = (left as f32 * cos45 - fy * cos45) * inv_cell;
+        let mut ry = (left as f32 * cos45 + fy * cos45) * inv_cell;
+        let prow = (top + ly as i32) as usize * stride + left as usize * 4;
+        for lx in 0..bw as usize {
+            let gx = lx / STEP;
+            let tx = (lx - gx * STEP) as f32 * inv_step;
+            let o0 = og[grow0 + gx] + (og[grow0 + gx + 1] - og[grow0 + gx]) * tx;
+            let o1 = og[grow1 + gx] + (og[grow1 + gx + 1] - og[grow1 + gx]) * tx;
+            let po = o0 + (o1 - o0) * ty;
+            let c0 = cg[grow0 + gx] + (cg[grow0 + gx + 1] - cg[grow0 + gx]) * tx;
+            let c1 = cg[grow1 + gx] + (cg[grow1 + gx + 1] - cg[grow1 + gx]) * tx;
+            let pc = c0 + (c1 - c0) * ty;
+            let crx = rx;
+            let cry = ry;
+            rx += dc;
+            ry += dc;
+            let phi = po.max(pc);
+            if phi <= thresh_outer {
+                continue;
+            }
+            let is_cursor = pc >= po;
+            let (fr, fg, fb) = if is_cursor {
+                (br * 0.42 + ar * 0.58, bgc * 0.42 + ag * 0.58, bb * 0.42 + ab * 0.58)
+            } else {
+                (br * 0.72 + ar * 0.28, bgc * 0.72 + ag * 0.28, bb * 0.72 + ab * 0.28)
+            };
+            let (sr, sg, sb, sa) = if use_st {
+                if phi >= thresh_core {
+                    (fr, fg, fb, 0.90)
+                } else {
+                    let t = ((phi - thresh_outer) * inv_band).clamp(0.0, 1.0);
+                    let r_dot = 0.72 * t.sqrt();
+                    let max_d = r_dot + dot_edge;
+                    let cx_d = crx - crx.floor() - 0.5;
+                    let cy_d = cry - cry.floor() - 0.5;
+                    let d2 = cx_d * cx_d + cy_d * cy_d;
+                    if d2 >= max_d * max_d {
+                        continue;
+                    }
+                    let cov = smoothstep_f(max_d, r_dot - dot_edge, d2.sqrt());
+                    if cov <= 0.008 {
+                        continue;
+                    }
+                    (dot_r, dot_g, dot_b, cov * 0.90)
+                }
+            } else {
+                let cov = smoothstep_f(0.46, 0.52, phi);
+                if cov <= 0.008 {
+                    continue;
+                }
+                (fr, fg, fb, cov * 0.90)
+            };
+            let off = prow + lx * 4;
+            if let Some(m) = mask.as_deref_mut() {
+                let dst_a = m[off] as f32 * (1.0 / 255.0);
+                let out_a = sa + dst_a * (1.0 - sa);
+                if out_a <= 0.004 {
+                    continue;
+                }
+                if dst_a <= 0.004 {
+                    color[off] = sb.round().clamp(0.0, 255.0) as u8;
+                    color[off + 1] = sg.round().clamp(0.0, 255.0) as u8;
+                    color[off + 2] = sr.round().clamp(0.0, 255.0) as u8;
+                } else {
+                    let inv = 1.0 / out_a;
+                    let kd = dst_a * (1.0 - sa) * inv;
+                    let ks = sa * inv;
+                    color[off] = (color[off] as f32 * kd + sb * ks).round().clamp(0.0, 255.0) as u8;
+                    color[off + 1] = (color[off + 1] as f32 * kd + sg * ks).round().clamp(0.0, 255.0) as u8;
+                    color[off + 2] = (color[off + 2] as f32 * kd + sr * ks).round().clamp(0.0, 255.0) as u8;
+                }
+                m[off] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -758,19 +1115,27 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
         fill(mem, r, pal().line, sc(18));
         fill(mem, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(18));
     }
-    // Smoothly animated drag pull + cursor metaball blob (zero instant snaps on desktop hover or release).
-    let drag_state: Option<(usize, i32, i32, RECT, RECT, f32, bool)> = desk_bar.and_then(|db| {
+    if is_switcher && opt(Opt::GraphMultitask) != 0 {
+        draw_switcher_blob_outline(&mut frame, r.right, r.bottom, plate, pal().bg, pal().text, pal().accent, style().light());
+    }
+    // Smoothly animated drag pull/push + cursor metaball blob (zero instant snaps on desktop hover or release).
+    let drag_state: Option<(usize, i32, i32, RECT, RECT, RECT, f32, bool)> = desk_bar.and_then(|db| {
         let (dk, ex, ey, blob_t, dx_f, dy_f, show_blob) = db.drag_anim?;
         let orig = *rects.get(dk)?;
         let (ndx, ndy) = (dx_f.round() as i32, dy_f.round() as i32);
         let nudged = RECT { left: orig.left + ndx, top: orig.top + ndy, right: orig.right + ndx, bottom: orig.bottom + ndy };
         let (cursor_blob, falloff) = metaball_cursor_rect_blend(ex, ey, blob_t);
-        Some((dk, ndx, ndy, nudged, cursor_blob, falloff, show_blob))
+        Some((dk, ndx, ndy, orig, nudged, cursor_blob, falloff, show_blob))
     });
-    if let Some((dk, ndx, ndy, nudged, cursor_blob, falloff, show_blob)) = drag_state {
+    let close_pull = desk_bar.map_or(0.0, |db| db.close_pull.clamp(0.0, 1.0));
+    if let Some((dk, ndx, ndy, orig, nudged, cursor_blob, falloff, show_blob)) = drag_state {
         set_thumbnail_offset(ids, dk, ndx, ndy);
-        if show_blob {
-            draw_metaball_bridge(&mut frame, r.right, r.bottom, nudged, cursor_blob, falloff, pal().bg, pal().text, pal().accent, style().light());
+        if show_blob && close_pull < 0.45 {
+            if opt(Opt::GraphMultitask) != 0 {
+                draw_metaball_push_away(&mut frame, r.right, r.bottom, orig, cursor_blob, falloff, pal().bg, pal().text, pal().accent, style().light());
+            } else {
+                draw_metaball_bridge(&mut frame, r.right, r.bottom, nudged, cursor_blob, falloff, pal().bg, pal().text, pal().accent, style().light());
+            }
         }
     }
     let mem = frame.dc();
@@ -789,12 +1154,18 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
         let on = sel == Some(k);
         let pointed = hover == Some(k);
         let is_dragged = drag_state.is_some_and(|(dk, ..)| dk == k);
+        let drag_close = if is_dragged { close_pull } else { 0.0 };
+        let frame_accent = if drag_close > 0.08 {
+            mix(pal().accent, 0x001C_2BC4, drag_close)
+        } else {
+            pal().accent
+        };
         let media_here = media.get(k).copied().unwrap_or(false);
         let inner = RECT { left: c.left + sc(2), top: c.top + sc(2), right: c.right - sc(2), bottom: c.bottom - sc(2) };
         if sw_acrylic {
             if on || is_dragged {
-                fill_alpha(mem, *c, pal().accent, 0.92, sc(12));
-                fill_alpha(mem, inner, pal().active, 0.78, sc(10));
+                fill_alpha(mem, *c, frame_accent, 0.92, sc(12));
+                fill_alpha(mem, inner, if drag_close > 0.08 { mix(pal().active, 0x001C_2BC4, drag_close * 0.28) } else { pal().active }, 0.78, sc(10));
             } else if pointed {
                 fill_alpha(mem, *c, mix(pal().hover, pal().text, 0.25), 0.72, sc(12));
                 fill_alpha(mem, inner, pal().hover, 0.62, sc(10));
@@ -803,14 +1174,21 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
             }
         } else {
             if on || is_dragged {
-                fill(mem, *c, pal().accent, sc(12));
+                fill(mem, *c, frame_accent, sc(12));
             } else if pointed {
                 fill(mem, *c, mix(pal().hover, pal().text, 0.25), sc(12));
                 frame.opaque(*c, sc(12));
             } else {
                 frame.opaque(inner, sc(10));
             }
-            fill(mem, inner, if on { pal().active } else { pal().hover }, sc(10));
+            let inner_col = if drag_close > 0.08 {
+                mix(if on { pal().active } else { pal().hover }, 0x001C_2BC4, drag_close * 0.22)
+            } else if on {
+                pal().active
+            } else {
+                pal().hover
+            };
+            fill(mem, inner, inner_col, sc(10));
         }
         if on || pointed {
             let tr = RECT { left: inner.left, top: inner.top, right: inner.right, bottom: (inner.top + sc(TITLE)).min(inner.bottom) };
@@ -848,14 +1226,31 @@ unsafe fn paint_cards(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[Option<T
                 text(mem, glyph, br, if hot_m { on_accent() } else { pal().dim }, DT_CENTER);
             }
         }
-        if on || pointed {
-            // red under the pointer, like every Windows close box (#610)
-            let hot = close_hot(host, c);
+        if on || pointed || drag_close > 0.08 {
+            // red under the pointer, like every Windows close box (#610), or while dragging up to close
+            let hot = close_hot(host, c) || drag_close >= 0.45;
             if hot {
                 fill(mem, x, 0x001C_2BC4, sc(4));
                 frame.opaque(x, sc(4));
             }
             text(mem, "\u{2715}", x, if hot { 0x00FF_FFFF } else { pal().text }, DT_CENTER);
+        }
+        if drag_close >= 0.25 {
+            let armed = drag_close >= 1.0;
+            let badge_w = sc(198).min((c.right - c.left).max(sc(120)));
+            let badge_h = sc(24);
+            let bx = (c.left + c.right - badge_w) / 2;
+            let by = (c.top - badge_h - sc(6)).max(sc(6));
+            let badge = RECT { left: bx, top: by, right: bx + badge_w, bottom: by + badge_h };
+            let bg = if armed { 0x001C_2BC4 } else { mix(pal().bg, 0x001C_2BC4, 0.35) };
+            fill_alpha(mem, badge, bg, if armed { 0.94 } else { 0.84 }, sc(12));
+            frame.opaque(badge, sc(12));
+            let label = if armed {
+                t!("✕  Отпустите, чтобы закрыть", "✕  Release to close")
+            } else {
+                t!("↑  Потяните вверх, чтобы закрыть", "↑  Drag up to close")
+            };
+            text(mem, label, badge, 0x00FF_FFFF, DT_CENTER);
         }
         // Some windows register a thumbnail without supplying pixels. Paint the large icon anyway,
         // entirely under the destination so a frame, when available, covers it without a second icon showing.
@@ -1728,11 +2123,24 @@ mod tests {
     #[test]
     fn drag_card_nudge_pulls_toward_target() {
         let card = RECT { left: 100, top: 100, right: 300, bottom: 260 };
-        let (dx, dy) = drag_card_nudge(&card, (400, 460), true);
-        assert!(dx > 0 && dy > 0, "nudge must pull toward bottom-right target");
+        let (dx, dy) = drag_card_nudge_mode(&card, (400, 460), true, false);
+        assert!(dx > 0 && dy > 0, "classic nudge must pull toward bottom-right target");
+        let (px, py) = drag_card_nudge_mode(&card, (400, 460), true, true);
+        assert!(px < 0 && py < 0, "graph push-away nudge must recoil away from bottom-right target");
         assert!(dx.hypot_like(dy) <= 40.0);
         trait Hypot { fn hypot_like(self, o: Self) -> f32; }
         impl Hypot for i32 { fn hypot_like(self, o: i32) -> f32 { ((self * self + o * o) as f32).sqrt() } }
+    }
+
+    #[test]
+    fn metaball_push_field_indents_initial_blob_near_cursor() {
+        let orig_c = (200.0, 200.0);
+        let orig_h = (90.0, 60.0);
+        let cur_h = (52.0, 32.0);
+        let (near_orig, near_cur) = metaball_push_field(260.0, 200.0, orig_c, orig_h, (270.0, 200.0), cur_h, 72.0, 16.0);
+        let (far_orig, _) = metaball_push_field(260.0, 200.0, orig_c, orig_h, (600.0, 600.0), cur_h, 72.0, 16.0);
+        assert!(near_orig < far_orig, "approaching cursor blob must reduce/push away initial blob potential ({near_orig} vs {far_orig})");
+        assert!(near_cur > 0.7, "cursor blob itself should stay strongly visible ({near_cur})");
     }
     use super::{RECT, SIZE, fit_thumbnail, grid};
 

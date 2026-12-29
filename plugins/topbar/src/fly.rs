@@ -633,8 +633,8 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 let (col, row) = ((first + d - 1) % 7, (first + d - 1) / 7);
                 (rm(18 + 42 * col, 84 + 40 * row, 60 + 42 * col, 120 + 40 * row), Act::CalDay(d))
             }));
-            if CAL_MINI.get() {
-                return v; // the month alone: no reminders, no notifications under it
+            if CAL_MINI.get() || opt(Opt::CalClockOnly) != 0 {
+                return v; // the month alone (or clock + calendar only): no reminders, no notifications under it
             }
             v.push((rem_add(w), Act::RemAdd));
             v.extend((0..crate::rem::on_day(pick_day()).len().min(REM_ROWS)).map(|i| (rem_del(w, i as i32), Act::RemDel(i))));
@@ -1203,7 +1203,11 @@ pub(crate) unsafe fn quick_tile_action(id: u8) {
         }
         8 => {
             crate::graph_quick::close();
-            let _ = std::process::Command::new("DisplaySwitch.exe").spawn();
+            if opt(Opt::GraphMenus) != 0 {
+                crate::graph_menus::toggle_projection();
+            } else {
+                let _ = std::process::Command::new("DisplaySwitch.exe").spawn();
+            }
         }
         9 => {
             if !crate::quick::toggle_vpn() {
@@ -1505,6 +1509,10 @@ pub fn toggle_click(k: Kind) {
         unsafe { crate::graph_quick::toggle_click() };
         return;
     }
+    if k == Kind::Cal && opt(Opt::GraphCal) != 0 {
+        unsafe { crate::graph_menus::toggle_cal() };
+        return;
+    }
     let (dk, t) = DEACT.replace((None, 0));
     // the island's month closed by this click is not this button's panel: the bar's clock opens the whole calendar
     let island_month = k == Kind::Cal && CAL_MINI.get();
@@ -1652,6 +1660,10 @@ pub fn toggle(k: Kind) {
         toggle_quick();
         return;
     }
+    if k == Kind::Cal && opt(Opt::GraphCal) != 0 {
+        unsafe { crate::graph_menus::toggle_cal() };
+        return;
+    }
     if k == Kind::Cal && CAL_MINI.replace(false) && FLY.get() == Some(Kind::Cal) {
         close(); // the island's month is open: the bar's clock asks for the whole calendar instead
     }
@@ -1661,6 +1673,10 @@ pub fn toggle(k: Kind) {
 /// The calendar as the month alone (no reminders, no notifications), centred under screen x `cx` with its top at screen
 /// y `top`: a click on the island's date opens it, and a second one closes it.
 pub(crate) fn toggle_month(cx: i32, top: i32) {
+    if opt(Opt::GraphCal) != 0 {
+        unsafe { crate::graph_menus::toggle_cal() };
+        return;
+    }
     if month_only() && unsafe { IsWindow(FH.get()) } != 0 {
         return close();
     }
@@ -2113,7 +2129,11 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
             8 => {
                 close();
-                let _ = std::process::Command::new("DisplaySwitch.exe").spawn(); // Win+P's own panel; it needs no Explorer
+                if opt(Opt::GraphMenus) != 0 {
+                    crate::graph_menus::toggle_projection();
+                } else {
+                    let _ = std::process::Command::new("DisplaySwitch.exe").spawn(); // Win+P's own panel; it needs no Explorer
+                }
             }
             9 => {
                 if !crate::quick::toggle_vpn() {

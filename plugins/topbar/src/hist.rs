@@ -589,8 +589,50 @@ unsafe fn paste_index(idx: usize) {
     }
 }
 
+pub(crate) fn snapshot_summary() -> Vec<(bool, String, bool)> {
+    HIST.with_borrow(|v| {
+        v.iter()
+            .map(|e| match &e.content {
+                Content::Text(s) => {
+                    let line = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(s).to_string();
+                    let label = if line.chars().count() > 64 {
+                        format!("{}…", line.chars().take(63).collect::<String>())
+                    } else {
+                        line
+                    };
+                    (false, label, e.pinned)
+                }
+                Content::Image { w, h, .. } => (true, format!("Image · {w}×{h}"), e.pinned),
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn clear_all() {
+    HIST.with_borrow_mut(clear);
+}
+
+pub(crate) fn pin_from_graph(idx: usize) {
+    HIST.with_borrow_mut(|v| toggle_pin(v, idx));
+}
+
+pub(crate) unsafe fn paste_from_graph(idx: usize, target: HWND) {
+    let picked = HIST.with_borrow(|v| v.get(idx).cloned());
+    let bar = crate::BAR.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+    if let Some(entry) = picked {
+        if set_entry(bar, &entry) && !target.is_null() {
+            crate::force_fg(target);
+            crate::keys(&[VK_CONTROL, b'V' as u16]);
+        }
+    }
+}
+
 /// Win+V: opens (or toggles closed) the Windows 11-style clipboard history panel near the mouse cursor.
 pub unsafe fn show(bar: HWND, _cx: i32) {
+    if crate::opt(crate::Opt::GraphMenus) != 0 {
+        crate::graph_menus::toggle_clipboard();
+        return;
+    }
     if PANEL.with_borrow(|p| p.is_some()) {
         close_panel();
         return;
